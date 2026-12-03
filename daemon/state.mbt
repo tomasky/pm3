@@ -199,6 +199,19 @@ pub async fn DaemonState::load(self : DaemonState) -> Unit {
       return
     }
   }
+  // Said here, at the one moment the information still exists: after the next
+  // `save` the fields are gone and nothing can name them any more. A downgrade
+  // is the case this is for — a dump written by a newer pm3 carries settings
+  // this build does not implement, and saving over it keeps only the fields it
+  // does. That is the same bookkeeping as `with_app_defaults` in the other
+  // direction, except that a missing field is filled in and an unknown one is
+  // dropped silently and permanently.
+  let unknown = @pm3.unknown_app_fields_in_list(parsed)
+  if unknown.length() > 0 {
+    daemon_log(
+      "\{path} carries fields this build does not know (\{unknown.join(", ")}); the next save will drop them",
+    )
+  }
   for app in apps {
     if app.pm_id >= self.next_id {
       self.next_id = app.pm_id + 1

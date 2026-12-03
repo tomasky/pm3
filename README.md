@@ -842,6 +842,13 @@ are down at that point; it exits non-zero and says so instead.
 - `kill_signal` accepts `SIGTERM`, `SIGINT`, `SIGHUP` and `SIGKILL`.
 - `compression_level` is validated and stored but the built-in gzip encoder
   writes at a fixed level, so the level only documents intent.
+- A dump written by a newer pm3 keeps only the fields this build knows: loading it
+  is fine and the apps come back, but the next `save` drops the rest. The load
+  says which fields those are, once, because that is the only moment they can
+  still be named — after the save they are gone and nothing can tell you what you
+  lost. Preserving them instead is the next step; `scripts/test-dump-forward-
+  compat.sh` pins the current behaviour so the day it changes, the test and this
+  note change with it.
 
 ## License
 

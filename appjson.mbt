@@ -29,6 +29,61 @@ pub fn with_app_defaults(json : Json) -> Json {
 }
 
 ///|
+/// The fields one app record carries that this build does not know.
+///
+/// The known set is asked of a default record rather than written down, so it
+/// cannot drift from the struct the way a hand-kept list would. An empty answer
+/// means this build understands the whole record.
+///
+/// This exists because of what a save does to the answer: a dump written by a
+/// newer pm3, loaded here and saved back, keeps only the fields this build knows.
+/// That is the same bookkeeping `with_app_defaults` does in the other direction —
+/// a missing field is filled in, an unknown one is dropped — but the drop is
+/// silent and permanent, and a user who upgrades, rolls back and runs any command
+/// that saves has lost the newer build's settings without being told.
+pub fn unknown_app_fields(json : Json) -> Array[String] {
+  let unknown : Array[String] = []
+  match json {
+    Json::Object(members) =>
+      match @json.to_json(App::new("", "", [])) {
+        Json::Object(known) =>
+          for key, _ in members {
+            if !known.contains(key) {
+              unknown.push(key)
+            }
+          }
+        _ => ()
+      }
+    _ => ()
+  }
+  unknown
+}
+
+///|
+/// The unknown fields across a whole dump, deduplicated and sorted, so one line
+/// can name them all instead of one line per app.
+pub fn unknown_app_fields_in_list(json : Json) -> Array[String] {
+  let names : Array[String] = []
+  match json {
+    Json::Array(items) =>
+      for item in items {
+        for name in unknown_app_fields(item) {
+          if !names.contains(name) {
+            names.push(name)
+          }
+        }
+      }
+    _ => ()
+  }
+  // `names.sort()` would be shortlex — MoonBit's `Compare for String` orders by
+  // length first and only then by charcodes (`builtin/string.mbt:329`). For a
+  // list a person reads, that puts `aa` before `b` and looks broken rather than
+  // ordered. `lexical_compare` is the ordering they expect.
+  names.sort_by((a, b) => a.lexical_compare(b))
+  names
+}
+
+///|
 /// Decode a JSON list of `App` records as one daemon reported them. `None`
 /// means the payload is not a list of apps this build can read, so a caller
 /// can report a real error instead of showing an empty process list.

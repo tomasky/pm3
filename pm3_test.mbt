@@ -910,3 +910,76 @@ test "a 32-byte token is 64 bytes of lowercase hex" {
   let all : Bytes = b"\x00\x0f\x10\xff"
   assert_eq(@pm3.hex_encode(all), "000f10ff")
 }
+
+///|
+/// A record from a newer pm3 is read for the fields we know and counted for the
+/// ones we do not.
+///
+/// The known set comes from a default record rather than a list kept in sync by
+/// hand, so adding a field to `App` needs no change here and a field removed from
+/// `App` stops counting as known on its own.
+test "unknown fields are the ones a default record does not have" {
+  // Nothing to report about a record this build wrote itself.
+  assert_eq(
+    @pm3.unknown_app_fields(
+      @json.to_json(@pm3.App::new("s1", "/bin/sleep", [])),
+    ).length(),
+    0,
+  )
+  // Names this build knows are not reported; a newer build's are.
+  let partial = @json.parse(
+    "{\"name\":\"s1\",\"script\":\"/bin/sleep\",\"future_field\":\"keep\",\"future_flag\":true}",
+  ) catch {
+    _ => abort("cannot parse the record")
+  }
+  let unknown = @pm3.unknown_app_fields(partial)
+  // `sort()` alone is shortlex (`future_flag` is shorter), so the
+  // expectation below would be order-dependent in a way that reads as a typo.
+  unknown.sort_by((a, b) => a.lexical_compare(b))
+  assert_eq(unknown, ["future_field", "future_flag"])
+  // Not a record at all: nothing to say about it, and no exception.
+  assert_eq(@pm3.unknown_app_fields(Json::null()).length(), 0)
+  assert_eq(@pm3.unknown_app_fields(Json::string("nope")).length(), 0)
+}
+
+///|
+/// One line names every unknown field across a dump, deduplicated and sorted.
+///
+/// Alphabetically, not shortlex: `["aa", "b"]` must read as `aa, b`. The default
+/// `Compare for String` is shortlex, so `sort()` here would need a case that has
+/// both a short name and a long one to catch the difference — this test has one,
+/// and the pair is ordered wrong in a way a reader would notice.
+///
+/// The reason is the report: a dump where ten apps all carry `future_field` is one
+/// thing to fix, and a line per app would bury it.
+test "unknown fields across a dump are deduplicated and sorted" {
+  let make = (name : String, extra : String) => {
+    let text = "{\"name\":\"" +
+      name +
+      "\",\"script\":\"/bin/sleep\",\"" +
+      extra +
+      "\":true}"
+    @json.parse(text) catch {
+      _ => abort("cannot parse the record")
+    }
+  }
+  let dump = @json.to_json([
+    make("a", "zeta"),
+    make("b", "alpha"),
+    make("c", "zeta"),
+  ])
+  assert_eq(@pm3.unknown_app_fields_in_list(dump), ["alpha", "zeta"])
+  // A dump this build wrote in full says nothing.
+  let clean = @json.to_json([
+    @json.to_json(@pm3.App::new("a", "/bin/sleep", [])),
+    @json.to_json(@pm3.App::new("b", "/bin/sleep", [])),
+  ])
+  assert_eq(@pm3.unknown_app_fields_in_list(clean).length(), 0)
+  // Not a list: nothing to say, no exception.
+  assert_eq(
+    @pm3.unknown_app_fields_in_list(
+      @json.to_json(@pm3.App::new("a", "/bin/sleep", [])),
+    ).length(),
+    0,
+  )
+}

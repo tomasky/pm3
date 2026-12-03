@@ -277,6 +277,10 @@ pub fn truncate_text(String, Int32) -> String
 
 pub fn type_strip_support(String) -> TsSupport
 
+pub fn unknown_app_fields(@json.Json) -> Array[String]
+
+pub fn unknown_app_fields_in_list(@json.Json) -> Array[String]
+
 pub fn visible_width(String) -> Int32
 
 pub fn weekday_from_days(Int32) -> Int32
