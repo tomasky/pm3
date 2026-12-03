@@ -20,6 +20,11 @@ pub async fn start_daemon() -> Unit
 // Errors
 
 // Types and methods
+pub(all) enum Reach {
+  Answered(@pm3.Response)
+  Absent
+  Silent
+}
 
 // Type aliases
 

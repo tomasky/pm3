@@ -230,7 +230,15 @@ pub async fn wait_members_gone(
   tree : Array[ProcStat],
   timeout_ms : Int32,
 ) -> Bool {
-  let mut waited = 0
+  // The deadline is the wall clock, not a sum of the sleeps asked for. The sum is
+  // only right while every `@async.sleep` is exact, and nothing here can check
+  // that; the clock makes the number mean what it says either way.
+  //
+  // This was not the doubling, though: a `kill_timeout = 10000` stop that took
+  // 20.3s spent 10s here and then 10s more in `stop_managed`'s second, fresh wait
+  // for the supervisor task. `@async.sleep(50)` was accurate — measured,
+  // `restart_delay = 2000` paused 2s both before and after this change.
+  let deadline = @async.now() + timeout_ms.to_int64()
   while true {
     let mut alive = false
     for entry in tree {
@@ -249,11 +257,10 @@ pub async fn wait_members_gone(
     if !alive {
       return true
     }
-    if waited >= timeout_ms {
+    if @async.now() >= deadline {
       return false
     }
     @async.sleep(50)
-    waited = waited + 50
   }
   false
 }

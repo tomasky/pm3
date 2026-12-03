@@ -105,13 +105,25 @@ async fn pump(
 }
 
 ///|
+/// How long to wait for a process the kernel has already had `SIGKILL` sent to be
+/// reaped. It cannot ignore that signal, so this is not a grace period — it is the
+/// scheduler and the parent's `wait()` getting to it.
+let reap_grace_ms : Int32 = 2000
+
+///|
 /// Sleep for `total_ms`, waking early when a stop is requested.
 async fn interruptible_sleep(app : @pm3.App, total_ms : Int32) -> Unit {
-  let mut waited = 0
-  while waited < total_ms && !app.wants_stop() {
-    let step = if total_ms - waited < 50 { total_ms - waited } else { 50 }
-    @async.sleep(step)
-    waited = waited + step
+  // The deadline is the wall clock, not a sum of the sleeps asked for, for the same
+  // reason as `wait_members_gone`: a counter is only right while every sleep is
+  // exact. Measured after this, `restart_delay = 2000` pauses 2s — and it paused 2s
+  // before it too, so this is the shape of the answer rather than a fix for it.
+  let deadline = @async.now() + total_ms.to_int64()
+  while !app.wants_stop() {
+    let left = deadline - @async.now()
+    if left <= 0L {
+      return
+    }
+    @async.sleep(if left < 50L { left.to_int() } else { 50 })
   }
 }
 
@@ -323,20 +335,40 @@ pub async fn stop_managed(state : DaemonState, managed : Managed) -> Unit {
       }
       // Grace is granted to the whole tree, not only to the root: a shell's
       // background children may ignore the very signal the root exits on.
+      // One grace period, not two. Measured: an app that ignores `SIGINT` with
+      // `kill_timeout = 10000` made `pm3 stop` take 20.3s, because the tree wait
+      // spent the whole budget and then the task wait was handed a fresh one — and
+      // while the tree is still alive the task cannot possibly have finished, so
+      // the second wait could only ever time out. `kill_timeout` is the number the
+      // user wrote, and it has to be the number they get.
+      let deadline = @async.now() + app.kill_timeout.to_int64()
       let gone = wait_members_gone(members, app.kill_timeout)
-      let finished = match managed.task {
-        None => true
-        Some(task) => {
-          // With no tree to poll (no `/proc`) this wait is the whole grace
-          // period, so it gets the configured timeout too.
-          let waited = @async.with_timeout_opt(app.kill_timeout, () => {
-            task.wait()
-          }) catch {
-            _ => Some(())
-          }
-          match waited {
-            Some(_) => true
-            None => false
+      let finished = if !gone {
+        // Nothing to wait for: the tree outlived its grace, so the supervisor task
+        // is still watching it.
+        false
+      } else {
+        match managed.task {
+          None => true
+          Some(task) => {
+            // With no tree to poll (no `/proc`) this wait is the whole grace
+            // period, so it gets what is left of it rather than a fresh copy.
+            let left = deadline - @async.now()
+            let waited = if left <= 0L {
+              // The tree went only just now; give the reaping a moment, which is
+              // not the user's grace period being spent twice.
+              @async.with_timeout_opt(reap_grace_ms, () => task.wait()) catch {
+                _ => Some(())
+              }
+            } else {
+              @async.with_timeout_opt(left.to_int(), () => task.wait()) catch {
+                _ => Some(())
+              }
+            }
+            match waited {
+              Some(_) => true
+              None => false
+            }
           }
         }
       }

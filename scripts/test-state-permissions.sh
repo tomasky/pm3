@@ -140,7 +140,7 @@ grep -q "$secret" "$PM3_HOME/dump.json" || fail "resurrect lost the app env"
 # `pm3 update` is the rotation, by design: folding it in means the sequence after
 # finding `daemon.token` in a backup is a command the operator already runs.
 before=$(cat "$PM3_HOME/daemon.token")
-"$PM3" update >/dev/null 2>&1 || fail "pm3 update failed"
+"$PM3" update >"$work/update.out" 2>&1 || { cat "$work/update.out" >&2; fail "pm3 update failed"; }
 wait_for_status s1 online || fail "s1 is not online after pm3 update"
 after=$(cat "$PM3_HOME/daemon.token")
 [ "$before" != "$after" ] || fail "pm3 update kept the old token"

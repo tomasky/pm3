@@ -33,15 +33,41 @@ async fn read_token() -> String? {
 }
 
 ///|
-/// One best-effort request/response round trip. Returns `None` when the
-/// daemon is unreachable.
-async fn try_call(request : @pm3.Request) -> @pm3.Response? {
+/// What happened when a client asked the daemon something.
+///
+/// `Absent` and `Silent` are the distinction that took a measurement to find, and
+/// it is the one that decides whether to spawn. A port that refuses a connection
+/// says no daemon is there — the answer to that is to start one. A port that
+/// *accepts* and then says nothing says something is there and will not talk — the
+/// answer to that is to report it, because a second daemon cannot help and becomes
+/// the orphan `pm3 doctor --fix` exists to clean up.
+///
+/// Measured before this distinction existed, against a socket that accepts and
+/// never answers: `pm3 list` sat silent for **42s** and then printed
+/// `no processes managed by pm3` with exit 0. Every supervised app was still
+/// running; the client had decided an unanswered question was an empty answer.
+pub(all) enum Reach {
+  /// The daemon answered.
+  Answered(@pm3.Response)
+  /// Nothing is listening: no port file, or the connect was refused.
+  Absent
+  /// Something accepted the connection and never finished answering.
+  Silent
+}
+
+///|
+/// One best-effort request/response round trip.
+async fn try_call(request : @pm3.Request, timeout_ms~ : Int32 = 5000) -> Reach {
   let port = match read_port_file() {
     Some(p) => p
-    None => return None
+    None => return Reach::Absent
   }
-  let addr = @socket.Addr::parse("127.0.0.1:\{port}") catch { _ => return None }
-  let conn = @socket.Tcp::connect(addr) catch { _ => return None }
+  let addr = @socket.Addr::parse("127.0.0.1:\{port}") catch {
+    _ => return Reach::Absent
+  }
+  // A refused connect is the only evidence here that nothing is home. Everything
+  // past this point is "something is there".
+  let conn = @socket.Tcp::connect(addr) catch { _ => return Reach::Absent }
   defer conn.close()
   // Every request carries the token, including `ping`: a daemon that answered
   // without one would still tell an unprivileged local user whether a root
@@ -57,12 +83,39 @@ async fn try_call(request : @pm3.Request) -> @pm3.Response? {
     _ => false
   }
   if !sent {
-    return None
+    return Reach::Silent
   }
-  let line = conn.read_until("\n") catch { _ => return None }
-  match line {
-    None => None
-    Some(text) => @pm3.decode_response(text)
+  // The bound is *here*, not around the call: a `with_timeout_opt` in the caller
+  // cancels this function, and a cancelled call cannot return `Silent` — it returns
+  // nothing, which the caller then reads as "no daemon" and answers by spawning
+  // one. Measured before this moved: `pm3 list` against a port that accepted and
+  // never answered ran the version probe (10s) and the request (10s), then spawned
+  // a daemon anyway and printed `no processes managed by pm3` with exit 0.
+  //
+  // The `catch` is inside the bound, not around it: a reset while waiting is an
+  // answer of a kind — something was there and closed — and it must become
+  // `Silent` rather than an exception that reaches the top level as
+  // `pm3: unexpected failure`. Measured, in `pm3 update`: the daemon it had just
+  // killed still had a listener closing at the moment the client wrote, and the
+  // reset took the command down instead of reporting a reachable state.
+  //
+  // Cancellation is not caught here: `catch` cannot capture it (see the async
+  // package's notes on cancellation), so the bound still ends the read on time.
+  let attempt = @async.with_timeout_opt(timeout_ms, () => {
+    conn.read_until("\n") catch {
+      _ => None
+    }
+  })
+  match attempt {
+    Some(Some(text)) =>
+      match @pm3.decode_response(text) {
+        Some(response) => Reach::Answered(response)
+        // An answer this build cannot read is still an answer: it names skew, not
+        // absence, and spawning would be the wrong move for it too.
+        None => Reach::Silent
+      }
+    // EOF with no line, or the bound: connected and did not answer.
+    _ => Reach::Silent
   }
 }
 
@@ -169,12 +222,20 @@ async fn daemon_already_running() -> Bool {
   if read_port_file() is None {
     return false
   }
-  for _ in 0..<20 {
-    match
-      @async.with_timeout_opt(1000, () => {
-        try_call(@pm3.Request::new(@pm3.cmd_ping))
-      }) {
-      Some(Some(response)) => return response.ok
+  // Three tries, not twenty: this answers "is it there", not "wait for it". Twenty
+  // seconds spent here is what made `pm3 list` against an unresponsive port sit for
+  // 42s before doing anything — measured, and on a port that was not even a pm3
+  // daemon, so the waiting bought nothing at all.
+  for _ in 0..<3 {
+    match try_call(@pm3.Request::new(@pm3.cmd_ping), timeout_ms=1000) {
+      Reach::Answered(response) => return response.ok
+      // `Silent` is *not* "already running". Measured: a daemon being shut down by
+      // `pm3 update` keeps its listener open until its last moment and answers
+      // nothing during it, so reading silence as a live daemon made `start_daemon`
+      // return without spawning — and the next command then reported a port that
+      // had already stopped existing. Silence is a socket state; whether a daemon
+      // process exists is a question for `find_daemons`, which is what
+      // `start_daemon` asks before deciding to wait.
       _ => @async.sleep(100)
     }
   }
@@ -223,27 +284,44 @@ pub async fn start_daemon() -> Unit {
   if daemon_already_running() {
     return
   }
-  // A daemon that exists but has not published `daemon.port` yet is invisible to
-  // `daemon_already_running`, which only ever asks the socket — and a daemon
-  // loading its dump has no socket to answer on. Measured before this, ten starts
-  // in ten: a command run in that window spawned a second daemon for a home that
-  // already had one, and the newcomer was an orphan nothing could list or stop.
+  // A daemon that is already there may be starting, busy or exiting, and from a
+  // socket those look the same: nothing answers. What differs is the process — it
+  // is there while it starts and while it exits, and only its absence means
+  // spawning is the right move.
   //
-  // `find_daemons` reads /proc and asks the *process*, which is the one source
-  // that does not go quiet while a daemon is coming up. Waiting is the answer, not
-  // spawning: the daemon that is already there is the one holding the home, and a
-  // second one cannot help even if the first never answers.
+  // Measured, both ways round. A daemon that renames itself for `ps` before it
+  // publishes `daemon.port` is invisible to `daemon_already_running`, which only
+  // asks the socket: ten starts in ten, a command run in that window spawned a
+  // second daemon for a home that already had one. And a daemon being shut down by
+  // `pm3 update` removes `daemon.port` *before* it exits, so "the port file is
+  // gone" is the wrong thing to spawn on too — reading it that way made `pm3
+  // update` fail outright, refusing to start the daemon it had just stopped.
+  for attempt in 0..<20 {
+    if daemon_already_running() {
+      return
+    }
+    // `attempt > 0`: on the first pass a daemon that is merely slow to fork has
+    // not had time to be found, and reading its absence as "gone" would spawn the
+    // very second daemon this loop exists to prevent.
+    if attempt > 0 && @daemon.find_daemons(@pm3.pm3_home()).length() == 0 {
+      break
+    }
+    @async.sleep(500)
+  }
+  // Still there after ten seconds and still not answering. Waiting longer does not
+  // make it answer; spawning does not reach it either, and the loser of that race
+  // is an orphan nothing can list or stop.
   if @daemon.find_daemons(@pm3.pm3_home()).length() > 0 {
-    for _ in 0..<100 {
-      @async.sleep(100)
-      if read_port_file() is Some(_) {
-        // The same settling pause as above: published is not yet accepting.
-        @async.sleep(150)
-        return
-      }
+    // The reason a *fresh* start gets here is ownership: the home and the daemon
+    // in it belong to another user, so no amount of waiting produces an answer.
+    if !(@fs.exists(@pm3.pm3_start_lock_path()) catch { _ => false }) {
+      print_error(
+        "pm3: \{@pm3.pm3_home()} is not writable by this user; the daemon there belongs to someone else",
+      )
+      return
     }
     print_error(
-      "pm3: a daemon for \{@pm3.pm3_home()} is running but never published \{@pm3.pm3_port_path()}; not starting a second one — run `pm3 doctor`",
+      "pm3: a daemon for \{@pm3.pm3_home()} is running but does not answer; not starting a second one — run `pm3 doctor`",
     )
     return
   }
@@ -335,8 +413,11 @@ async fn warn_if_daemon_is_stale() -> Unit {
   }
   daemon_version_checked.val = true
   let request = @pm3.Request::new(@pm3.cmd_version)
-  match @async.with_timeout_opt(10000, () => try_call(request)) {
-    Some(Some(response)) => {
+  // One second, not ten: this probe exists to *warn*, and a warning that costs a
+  // ten-second wait on every command is worse than the skew it reports. Nothing
+  // here spawns a daemon, so `Absent` and `Silent` are both simply "no answer".
+  match try_call(request, timeout_ms=1000) {
+    Reach::Answered(response) => {
       // A refusal is not evidence of skew: the daemon is up, understood the
       // request, and declined it. Measured before this, with 128 connections
       // held, `pm3 list` printed
@@ -364,14 +445,99 @@ async fn warn_if_daemon_is_stale() -> Unit {
 /// does not race the old one for the home.
 async fn wait_for_daemon_exit() -> Unit {
   for _ in 0..<50 {
-    match
-      @async.with_timeout_opt(1000, () => {
-        try_call(@pm3.Request::new(@pm3.cmd_ping))
-      }) {
-      Some(None) => return
+    match try_call(@pm3.Request::new(@pm3.cmd_ping), timeout_ms=1000) {
+      // `Absent`, not `Silent`: a daemon that stopped answering but still holds
+      // the port has not exited, which is the case this wait exists to see end.
+      Reach::Absent => return
       _ => @async.sleep(100)
     }
   }
+}
+
+///|
+/// Send a request, starting the daemon on first use. A daemon left over from
+/// another build is announced before the request goes out (except for `kill`,
+/// which is already on its way to that daemon).
+
+///|
+/// How long a command that answers at once may take: five seconds.
+///
+/// The daemon answers a `list` or a `start` as soon as it reads it, so this is not
+/// a limit on the work — it is the point where "slow" becomes "not coming". Five
+/// seconds matches the daemon's own request-line deadline: one number to remember,
+/// and the side that is waiting is never the side that gives up first for no
+/// reason.
+let default_call_timeout_ms : Int32 = 5000
+
+///|
+/// What `stop` and `restart` cost beyond the app's own `kill_timeout`: the signal,
+/// the wait for the exit, the state save. Five seconds is slack, not a measurement
+/// of anything — the measurement is `kill_timeout`, which is in `dump.json`.
+let halt_grace_ms : Int32 = 5000
+
+///|
+/// The app records in `dump.json`, read without asking the daemon — the daemon is
+/// what this is for. An unreadable dump is `[]`: a budget guessed from nothing is
+/// the default budget, not a failure.
+async fn dump_apps() -> Array[@pm3.App] {
+  let text = @fs.read_file(@pm3.pm3_dump_path()).text() catch { _ => return [] }
+  let parsed = @json.parse(text) catch { _ => return [] }
+  match @pm3.app_records_from_json(parsed) {
+    Some(apps) => apps
+    None => []
+  }
+}
+
+///|
+/// How long this request may legitimately take to answer.
+///
+/// Most commands answer as soon as they are read. `stop` and `restart` do not:
+/// they send the graceful signal and wait out the app's `kill_timeout` before
+/// escalating, so the daemon is *quiet* for exactly that long and looks wedged to
+/// anything that counts silence. Measured: an app that ignores `SIGINT` with
+/// `kill_timeout = 10000` made `pm3 stop` take more than 9s, and a client that did
+/// not know the number reported
+///
+///     pm3: the daemon ... accepted the connection and never answered
+///
+/// with exit 1 while the daemon was doing exactly what it had been told.
+///
+/// The number is in `dump.json`, which this client already reads for `list`, so it
+/// is asked for rather than guessed. Guessing low is what costs a false failure,
+/// so an unreadable dump falls back to the default and the default is generous.
+fn call_budget_ms(request : @pm3.Request, apps : Array[@pm3.App]) -> Int32 {
+  if request.cmd != @pm3.cmd_stop && request.cmd != @pm3.cmd_restart {
+    return default_call_timeout_ms
+  }
+  let named = if request.args.length() > 0 {
+    Some(request.args[0])
+  } else {
+    None
+  }
+  let mut worst = 0
+  for app in apps {
+    let applies = match named {
+      Some(name) => app.name == name || app.pm_id.to_string() == name
+      // No name is every app, and the daemon stops them in turn.
+      None => true
+    }
+    if applies && app.kill_timeout > worst {
+      worst = app.kill_timeout
+    }
+  }
+  worst + halt_grace_ms
+}
+
+///|
+/// A failure that says the daemon was reached and not what was wrong with it.
+fn no_answer(port : Int32?) -> @pm3.Response {
+  let at = match port {
+    Some(p) => "port \{p}"
+    None => "the published port"
+  }
+  @pm3.Response::failure(
+    "the daemon answering on \{at} accepted the connection and never answered; not starting a second one — run `pm3 doctor`, or read \{@pm3.pm3_daemon_log_path()} for a wedged daemon",
+  )
 }
 
 ///|
@@ -382,13 +548,88 @@ pub async fn call(request : @pm3.Request) -> @pm3.Response {
   if request.cmd != @pm3.cmd_kill {
     warn_if_daemon_is_stale()
   }
-  match @async.with_timeout_opt(10000, () => try_call(request)) {
-    Some(Some(response)) => response
-    _ => {
+  // Read before the attempt: after a spawn the file names the new daemon, and the
+  // message below is about the one that did not answer.
+  let port = read_port_file()
+  let budget = call_budget_ms(request, dump_apps())
+  // No `with_timeout_opt` around this. `try_call` bounds its own read and returns
+  // a `Reach`, and wrapping it again only put the caller's cancellation in a race
+  // with that bound — the caller won, the call returned nothing, and "nothing" was
+  // indistinguishable from "no daemon there". Measured before removing it: 44s
+  // against a port that accepted and never answered, two waits of ten seconds
+  // learning the same thing twice.
+  let started = @async.now()
+  match try_call(request, timeout_ms=budget) {
+    Reach::Answered(response) => response
+    Reach::Silent => {
+      // Connected, and then nothing. Two things look like this, and neither is an
+      // empty process list: a daemon that is working — halting an app, waiting out
+      // a `kill_timeout` — and one that is wedged. Spawning a second daemon is the
+      // wrong answer to both: the thing on that port already holds the home.
+      //
+      // The budget above covers the working case, and the daemon's own log covers
+      // the rest: a daemon that is *doing* something writes a line about it, while
+      // a wedged one writes nothing at all. So the wait continues while the log
+      // moves, and the report comes when it stops — measured: a foreign occupant
+      // that never writes a line is named in 11.1s with its port, where the budget
+      // alone would have called a working `stop` dead.
+      let log = @pm3.pm3_daemon_log_path()
+      let mut mark = @fs.file_size(log) catch { _ => 0L }
+      let mut quiet = 0
+      // Bounded at the wall clock, not at a retry count: 44 probes of 250ms is
+      // eleven seconds of not answering *after* the budget above, which is already
+      // the app's own `kill_timeout` plus slack.
+      for _ in 0..<44 {
+        @async.sleep(250)
+        match try_call(request, timeout_ms=250) {
+          Reach::Answered(response) => return response
+          // The daemon exited while we waited: its port file is gone, which is the
+          // one state where spawning is the right move.
+          Reach::Absent => {
+            start_daemon()
+            return match try_call(request, timeout_ms=budget) {
+              Reach::Answered(response) => response
+              _ =>
+                @pm3.Response::failure(
+                  "cannot reach the pm3 daemon; read \{@pm3.pm3_daemon_log_path()}",
+                )
+            }
+          }
+          Reach::Silent => {
+            let now = @fs.file_size(log) catch { _ => mark }
+            if now == mark {
+              quiet = quiet + 1
+            } else {
+              // Any movement — growth, or a rotation that made it smaller — is the
+              // daemon doing something rather than nothing.
+              mark = now
+              quiet = 0
+            }
+          }
+        }
+        // Two seconds without a line, and past the budget the request itself
+        // earned: this daemon is not working on it.
+        if quiet >= 8 &&
+          @async.now() - started > (budget + halt_grace_ms).to_int64() {
+          return no_answer(port)
+        }
+      }
+      // Still answering nothing after the budget and eleven seconds of retries.
+      // Reporting is the answer; the operator has a port to look at and a log to
+      // read, which is more than a second daemon would give them.
+      no_answer(port)
+    }
+    // Nothing is listening: no port file, or the connect was refused. This is the
+    // one case where spawning is the answer.
+    Reach::Absent => {
       start_daemon()
-      match @async.with_timeout_opt(10000, () => try_call(request)) {
-        Some(Some(response)) => response
-        _ => @pm3.Response::failure("cannot reach the pm3 daemon")
+      match try_call(request, timeout_ms=budget) {
+        Reach::Answered(response) => response
+        Reach::Silent => no_answer(port)
+        Reach::Absent =>
+          @pm3.Response::failure(
+            "cannot reach the pm3 daemon; read \{@pm3.pm3_daemon_log_path()}",
+          )
       }
     }
   }

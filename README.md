@@ -887,6 +887,48 @@ holding all 128. A refusal now says `refused: …`, exits non-zero, and is never
 read as version skew — the client checks the prefix rather than treating every
 failure as "old daemon".
 
+A daemon that is *up and will not answer* is a third thing, and the client used to
+confuse it with the first. Three cases, and only the first means "spawn one":
+
+| what the client sees | what it does |
+| --- | --- |
+| no port file, or the connect is refused | nothing is there: spawn a daemon |
+| connected, answered | use it |
+| connected, said nothing | something is there: say so, on stderr, exit non-zero |
+
+Measured before that third row existed, against a socket that accepts and never
+answers — a wedged daemon, without the kernel being involved at all:
+
+    exit=0 after 42s: no processes managed by pm3
+
+    and a second daemon spawned anyway
+
+A supervisor announcing an empty process list about a home it never read, while
+every app in it was still running. The second daemon could not reach the first
+either, so it became the orphan `pm3 doctor --fix` exists to clean up — the same
+orphan the start-window fix above stopped making, made again by the client's
+read-only path.
+
+Now:
+
+    exit=1 after 11s: pm3: the daemon answering on port 45827 accepted the
+    connection and never answered; not starting a second one — run `pm3 doctor`,
+    or read …/pm3.log for a wedged daemon
+
+Eleven seconds, not ten, because the version probe is a diagnostic and gets one
+second (`try_call(request, timeout_ms=1000)`) while a real command keeps its ten.
+The bound lives *inside* `try_call`, not around it: a `with_timeout_opt` in the
+caller cancels the call, and a cancelled call cannot return `Silent` — it returns
+nothing, which the caller then reads as "no daemon" and answers by spawning one.
+That nesting is what made the first attempt at this fix still spawn a daemon and
+still say `no processes managed`, 44s in.
+
+`scripts/test-silent-daemon.sh` points `daemon.port` at a Python listener that
+accepts and never writes, and asserts the exit status, the message (it names the
+port and is not the build-skew warning), that no daemon was spawned, that the
+report arrives in well under 30s, and that a real daemon still works afterwards —
+silence is not damage.
+
 The token is rotated by `pm3 update`, which already restarts the daemon: the
 old token dies with the process that held it, and the new daemon writes a fresh
 one after the old has exited. That is deliberately not a separate subcommand —
@@ -912,6 +954,13 @@ writing anything to recover, not the daemon.
 - Linux/macOS: process memory and CPU are read from `/proc`, so resource
   reporting is Linux-specific. Supervision itself is POSIX.
 - `kill_signal` accepts `SIGTERM`, `SIGINT`, `SIGHUP` and `SIGKILL`.
+- `kill_timeout` is the graceful grace period, spent once. Measured, an app that
+  ignores `SIGINT` with `kill_timeout = 3000` made `pm3 stop` take 6203ms and with
+  `10000` take 20305ms: the tree wait used the whole budget and then the supervisor
+  task was handed a fresh copy — while the tree is alive the task cannot have
+  finished, so the second wait could only time out. Now `kill_timeout = 10000`
+  answers in 10131ms and `0` in 105ms, and `scripts/test-halt-budget.sh` holds both
+  ends: not less than the grace period asked for, and not twice it.
 - `compression_level` is validated and stored but the built-in gzip encoder
   writes at a fixed level, so the level only documents intent.
 - A dump written by a newer pm3 is read for the fields this build knows and keeps

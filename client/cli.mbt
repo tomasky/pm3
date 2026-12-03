@@ -1234,7 +1234,7 @@ pub async fn reachable_daemon(
   // fresh home that turned `pm3 doctor` into a command that spawned a daemon
   // and then reported it as healthy.
   match try_call(@pm3.Request::new(@pm3.cmd_ping)) {
-    Some(response) =>
+    Reach::Answered(response) =>
       if response.ok {
         // `data` is already a `Json`; decoding it again only asks the decoder
         // to invent a type, and a daemon built before the pid was added to
@@ -1249,9 +1249,12 @@ pub async fn reachable_daemon(
           _ => ()
         }
       }
-    None => ()
+    // Nothing answered, or something answered without naming itself: fall back
+    // to the pid file, which a crash leaves stale. A daemon that is up but silent
+    // is not this function's business to judge — `call` reports it where the
+    // operator asked a question.
+    _ => ()
   }
-  // Nothing answered: fall back to the pid file, which a crash leaves stale.
   @daemon.current_daemon(daemons, pid_file_pid)
 }
 
