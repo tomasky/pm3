@@ -800,3 +800,81 @@ fn read_first_version(path : String) -> String raise {
     }
   }
 }
+
+///|
+/// A name is not only a label: `default_log_path` builds a path out of it.
+///
+/// `--name ../../../tmp/x` had pm3 create `/tmp/x-out.log` — outside
+/// `PM3_HOME/logs`, as the daemon's user, truncatable by `pm3 flush`. PM2
+/// shipped two advisories for this shape once a name reached a path
+/// (GHSA-wg6h-79r6-hmj7, GHSA-47x5-53jc-g6m5).
+test "a name cannot walk out of the log directory" {
+  assert_eq(@pm3.app_name_problem("s1"), None)
+  assert_eq(@pm3.app_name_problem("my-api.v2"), None)
+  assert_eq(@pm3.app_name_problem("a b"), None)
+  assert_eq(@pm3.app_name_problem("-x"), None)
+  assert_true(@pm3.app_name_problem("") is Some(_))
+  assert_true(@pm3.app_name_problem(".") is Some(_))
+  assert_true(@pm3.app_name_problem("..") is Some(_))
+  assert_true(@pm3.app_name_problem("a/b") is Some(_))
+  assert_true(@pm3.app_name_problem("../../../tmp/x") is Some(_))
+  assert_true(@pm3.app_name_problem("/abs") is Some(_))
+  assert_true(@pm3.app_name_problem("a\\b") is Some(_))
+  assert_true(@pm3.app_name_problem("a\nb") is Some(_))
+  assert_true(@pm3.app_name_problem("a\u{7f}") is Some(_))
+  assert_true(@pm3.app_name_problem("x".repeat(65)) is Some(_))
+  // The boundary is 64, not 63.
+  assert_eq(@pm3.app_name_problem("x".repeat(64)), None)
+  // Whatever a name contains, the path stays under the log directory.
+  for name in ["a", "a.b", "a_-1", "x".repeat(64)] {
+    assert_eq(@pm3.app_name_problem(name), None)
+    let path = @pm3.default_log_path(name, "out")
+    assert_true(path.has_prefix(@pm3.pm3_log_dir()))
+    // No component of the built path can climb out of it.
+    assert_false(path.contains("/../"))
+  }
+}
+
+///|
+/// A name that was just rejected is printed back, so it must not carry a
+/// control character into the terminal: `\r` would rewrite the line that says
+/// what went wrong.
+test "a rejected name is echoed without control characters" {
+  assert_eq(@pm3.display_name("ok"), "ok")
+  assert_eq(@pm3.display_name("a\rb"), "a?b")
+  assert_eq(@pm3.display_name("a\nb"), "a?b")
+  assert_eq(@pm3.display_name("a\u{7f}b"), "a?b")
+  assert_eq(@pm3.display_name("../../../x"), "../../../x")
+  // Multi-byte UTF-8 is left alone; only ASCII control bytes are replaced.
+  assert_eq(@pm3.display_name("héllo"), "héllo")
+}
+
+///|
+test "a number too large for an id is rejected, not wrapped" {
+  assert_eq(@pm3.parse_non_negative_int("0"), Some(0))
+  assert_eq(@pm3.parse_non_negative_int("2147483647"), Some(2147483647))
+  // One past Int32::max must not wrap into a usable id.
+  assert_eq(@pm3.parse_non_negative_int("2147483648"), None)
+  assert_eq(@pm3.parse_non_negative_int("4294967297"), None)
+  assert_eq(@pm3.parse_non_negative_int("99999999999999999999"), None)
+}
+
+///|
+/// Sizes come from command lines and config files, so a value too large for
+/// `Int64` must be refused rather than wrapped into a threshold nothing reaches.
+test "parse_size refuses what Int64 cannot hold" {
+  assert_eq(@pm3.parse_size("10mb"), Some(10485760L))
+  assert_eq(@pm3.parse_size("1gb"), Some(1073741824L))
+  assert_eq(@pm3.parse_size("-1mb"), None)
+  assert_eq(@pm3.parse_size("10xb"), None)
+  // 2^63 bytes; one past what the field can hold.
+  assert_eq(@pm3.parse_size("9223372036854775808"), None)
+  assert_eq(@pm3.parse_size("99999999tb"), None)
+  // 8000 TB is just under 2^63 and still parses; anything at or past 2^63 is
+  // refused rather than saturated, so a typo cannot read as "never rotate".
+  assert_eq(
+    @pm3.parse_size("8000tb"),
+    Some(8000L * 1024L * 1024L * 1024L * 1024L),
+  )
+  assert_eq(@pm3.parse_size("8388608tb"), None)
+}

@@ -82,7 +82,13 @@ pub fn parse_size(text : StringView) -> Int64? {
   let unit_part = t.exact_view(start=i, end=n).trim()
   guard parse_size_number(number_part) is Some(value) else { return None }
   guard size_unit_factor(unit_part) is Some(factor) else { return None }
-  Some((value * factor.to_double()).to_int64())
+  // Checked before the cast: `Double::to_int64` saturates, so a size one past
+  // `Int64::max` came back as `Int64::max` — a `max_size` nobody reaches, read
+  // as "never rotate" instead of a typo the config loader can refuse. The
+  // literal is 2^63, the first value the cast cannot represent.
+  let scaled = value * factor.to_double()
+  guard scaled < 9223372036854775808.0 else { return None }
+  Some(scaled.to_int64())
 }
 
 ///|

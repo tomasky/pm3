@@ -97,6 +97,65 @@ pub(all) struct App {
 }
 
 ///|
+/// Why `name` cannot name an app, or `None` when it can.
+///
+/// A name is not only a label: `default_log_path` builds
+/// `<home>/logs/<name>-out.log` out of it, and `pm3 flush` truncates and
+/// `prune` unlinks whatever path comes back. A name carrying `/` or `..`
+/// therefore lets the caller pick a file outside the state directory —
+/// `pm3 start sh --name ../../../etc/x` had pm3 create logs in `/etc` as the
+/// daemon's user. PM2 shipped two advisories for this shape once module names
+/// reached a path (GHSA-wg6h-79r6-hmj7, GHSA-47x5-53jc-g6m5); a name never
+/// reaches a shell here, but it does reach a path.
+pub fn app_name_problem(name : String) -> String? {
+  if name.length() == 0 {
+    return Some("a name cannot be empty")
+  }
+  if name.length() > 64 {
+    return Some("a name is at most 64 bytes")
+  }
+  if name == "." || name == ".." {
+    return Some("`\{name}` is a directory, not a name")
+  }
+  for i in 0..<name.length() {
+    let c = match name.get_char(i) {
+      Some(c) => c
+      None => continue
+    }
+    if c == '/' {
+      return Some("a name cannot contain `/`: the log path is built from it")
+    }
+    if c == '\\' {
+      return Some("a name cannot contain `\\`: the log path is built from it")
+    }
+    if c.to_int() < 32 || c.to_int() == 127 {
+      return Some("a name cannot contain control characters")
+    }
+  }
+  None
+}
+
+///|
+/// `name` with anything unprintable replaced, for messages about a name that
+/// was just rejected: a control character in a terminal can rewrite the line
+/// that explains what went wrong.
+pub fn display_name(name : String) -> String {
+  let buf = StringBuilder()
+  for i in 0..<name.length() {
+    match name.get_char(i) {
+      Some(c) =>
+        if c.to_int() < 32 || c.to_int() == 127 {
+          buf.write_char('?')
+        } else {
+          buf.write_char(c)
+        }
+      None => ()
+    }
+  }
+  buf.to_string()
+}
+
+///|
 /// Default log path for a stream (`out` or `err`) of an application.
 pub fn default_log_path(name : String, stream : String) -> String {
   path_join(pm3_log_dir(), "\{name}-\{stream}.log")

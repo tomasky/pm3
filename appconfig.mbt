@@ -302,6 +302,14 @@ fn app_from_table(
   if !name_set || app.name.is_empty() {
     app.name = derive_config_app_name(app.script)
   }
+  // The name decides the default log paths, so a `/` or `..` in it would put
+  // this app's logs outside the state directory. Refused at parse time so the
+  // error names the file the name came from.
+  match app_name_problem(app.name) {
+    Some(problem) =>
+      raise ConfigError("name '\{display_name(app.name)}': \{problem}")
+    None => ()
+  }
   // A name that only became known here still decides the default log paths.
   if !out_set {
     app.out_log = default_log_path(app.name, "out")

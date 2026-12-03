@@ -197,6 +197,16 @@ async fn handle_start(
     Some(n) if n.length() > 0 => n
     _ => derive_app_name(script)
   }
+  // Checked before the lookup as well as before the launch: a name that cannot
+  // be used must not match an existing record either. The name decides
+  // `default_log_path`, so a `/` in it writes outside the state directory.
+  match @pm3.app_name_problem(name) {
+    Some(problem) =>
+      return @pm3.Response::failure(
+        "failed \{@pm3.display_name(name)}: \{problem}",
+      )
+    None => ()
+  }
   match state.find_by_name(name) {
     Some(managed) =>
       start_existing(
@@ -257,6 +267,12 @@ async fn launch_config_app(
   state : DaemonState,
   app : @pm3.App,
 ) -> String {
+  // Rejected before anything is spawned or a log file is opened: the name
+  // decides the log path, so a `/` in it writes outside the state directory.
+  match @pm3.app_name_problem(app.name) {
+    Some(problem) => return "failed \{@pm3.display_name(app.name)}: \{problem}"
+    None => ()
+  }
   match resolve_start_spec(app) {
     Err(message) => return "failed \{app.name}: \{message}"
     Ok(_) => ()

@@ -13,6 +13,8 @@ pub fn app_config_candidates() -> Array[String]
 
 pub fn app_field_names() -> Array[String]
 
+pub fn app_name_problem(String) -> String?
+
 pub fn app_records_from_json(@json.Json) -> Array[App]?
 
 pub fn apps_from_json(@json.Json, String) -> Result[Array[App], String]
@@ -94,6 +96,8 @@ pub fn default_log_path(String, String) -> String
 pub fn default_logrotate_config() -> LogrotateConfig
 
 pub fn derive_config_app_name(String) -> String
+
+pub fn display_name(String) -> String
 
 pub fn encode_request(Request) -> String
 

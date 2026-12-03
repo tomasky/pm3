@@ -40,6 +40,12 @@ pub fn app_records_from_json(json : Json) -> Array[App]? {
         let app : App = @json.from_json(with_app_defaults(item)) catch {
           _ => return None
         }
+        // A record is not trusted just because it decodes: the name it carries
+        // decides where this build would build log paths from, and a record
+        // written by another build could name `../..`. One unusable record
+        // makes the list unusable, which leaves the file untouched instead of
+        // acting on a path that escapes the state directory.
+        guard app_name_problem(app.name) is None else { return None }
         apps.push(app)
       }
       Some(apps)
