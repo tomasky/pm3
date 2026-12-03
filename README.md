@@ -874,6 +874,17 @@ the sequence after finding `daemon.token` in a backup is a command the operator
 already runs. The update still finishes if the rotation fails, because the apps
 are down at that point; it exits non-zero and says so instead.
 
+A full log disk is survivable, and measured to be: the daemon reports
+`log write failed for …: No space left on device` once every five seconds, keeps
+supervising, and when the space returns says
+`log writes to … work again (2577888 bytes were dropped while the file would not take them)`.
+The count matters as much as the recovery: a gap in a log that is counted is a
+different thing from a gap that is silent.
+`scripts/test-disk-full.sh` fills a tmpfs and frees it under the writer — under
+the writer, because the first version of that measurement used an app that wrote a
+fixed number of lines and then slept, and "no recovery line" was the test not
+writing anything to recover, not the daemon.
+
 ## Limitations
 
 - Native (`--target native`) only: it needs POSIX process, signal and file
