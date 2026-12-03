@@ -450,7 +450,8 @@ pub async fn run_checks(home : String, survivor : Int32?) -> Array[Check] {
         detail: "missing or not writable; created when a process starts",
       })
   }
-  // A lock left behind by a crash delays the next start by half a second.
+  // A lock left behind by a crash delays the next start by its grace period
+  // (5 s), then is replaced; a live one says which client is spawning.
   let lock_path = @pm3.pm3_start_lock_path()
   if (@fs.file_size(lock_path) catch { _ => -1L }) >= 0L {
     let text = @fs.read_file(lock_path).text() catch { _ => "" }

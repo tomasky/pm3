@@ -125,9 +125,11 @@ async fn take_start_lock(path? : String, grace_ms~ : Int64 = 5000L) -> Bool {
 /// exists to prevent — observed once in twelve runs of eight concurrent
 /// clients.
 ///
-/// Unparseable content is therefore retried for a short window: a winner
-/// fills the file within microseconds, while a lock left by a client killed
-/// mid-spawn never becomes readable and is still stolen, after half a second.
+/// Unparseable content means "wait", and how long is answered by the *file*: an
+/// empty lock carries the mtime of its own creation, so its age says how long
+/// ago someone took it. A lock left by a client killed mid-spawn stops getting
+/// older only if time stops, so it is still reclaimed — after `grace_ms`, not
+/// after a fixed number of looks.
 async fn lock_is_stale(path : String, grace_ms : Int64) -> Bool {
   while true {
     let text = @fs.read_file(path).text() catch { _ => return true }
@@ -135,13 +137,11 @@ async fn lock_is_stale(path : String, grace_ms : Int64) -> Bool {
       Some(pid) => return !is_alive(pid)
       None => {
         // Empty or garbage: the gap between `CreateNew` and the write that
-        // follows it. How long to wait for that write is answered by the file's
-        // age, not by a retry count. A count is a guess about how long another
-        // process needs to perform one write, and the process can be stopped,
-        // cgroup-throttled or merely descheduled for longer than the guess
-        // allows — after which its live lock is stolen and two daemons start,
-        // which is exactly what this lock exists to prevent. The mtime is set
-        // when the file is created, so age is a fact about the lock.
+        // follows. A count of retries would be a guess about how long another
+        // process needs for one write, and that process can be stopped,
+        // cgroup-throttled or descheduled for longer than the guess allows — at
+        // which point its live lock is stolen and two daemons start, the very
+        // thing this lock prevents. Age is a fact about the file.
         let mtime = @fs.mtime(path) catch { _ => return true }
         let age_ms = @async.now() -
           (mtime.0 * 1000L + mtime.1.to_int64() / 1000000L)

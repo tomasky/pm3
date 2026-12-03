@@ -4,10 +4,23 @@
 ///|
 /// Ensure the pm3 home and log directories exist.
 async fn ensure_dirs() -> Unit {
-  @fs.mkdir(@pm3.pm3_state_dir(), recursive=true, allow_exist=true) catch {
+  // `0700` from the first syscall, not fixed afterwards: a directory that is
+  // briefly `0755` is a directory another user can list, and a copy taken in
+  // that window keeps the mode. See the table at the top of `state.mbt`.
+  @fs.mkdir(
+    @pm3.pm3_state_dir(),
+    recursive=true,
+    allow_exist=true,
+    permission=0o700,
+  ) catch {
     _ => ()
   }
-  @fs.mkdir(@pm3.pm3_log_dir(), recursive=true, allow_exist=true) catch {
+  @fs.mkdir(
+    @pm3.pm3_log_dir(),
+    recursive=true,
+    allow_exist=true,
+    permission=0o700,
+  ) catch {
     _ => ()
   }
 }
@@ -879,8 +892,22 @@ pub async fn run_daemon() -> Unit {
     // Atomic: `O_TRUNC` then write leaves an empty file between the two steps,
     // and an empty `daemon.port` reads as "no daemon" — a client that looks then
     // spawns a second one. See `write_file_atomic`.
-    write_file_atomic(@pm3.pm3_port_path(), state.port.to_string())
-    write_file_atomic(@pm3.pm3_pid_path(), pm3_getpid().to_string())
+    write_file_atomic(
+      @pm3.pm3_port_path(),
+      state.port.to_string(),
+      permission=0o600,
+    )
+    write_file_atomic(
+      @pm3.pm3_pid_path(),
+      pm3_getpid().to_string(),
+      permission=0o600,
+    )
+    // The daemon's own log is redirected stderr, so it is created by the
+    // redirect rather than by `write_file_atomic`; it gets the same mode as
+    // everything else in here (see the table at the top of `state.mbt`).
+    @fs.chmod(@pm3.pm3_daemon_log_path(), 0o600) catch {
+      _ => ()
+    }
     group.spawn_bg(() => {
       worker_loop(state, "log rotation", () => run_logrotate_loop(state))
     })

@@ -741,6 +741,39 @@ When both day-of-month and day-of-week are restricted, the schedule fires if
   existed) are read with the missing values filled in, so upgrading never
   empties the process list over one missing key.
 
+## The state directory
+
+`PM3_HOME` and its `logs/` subdirectory are `0700`; every file inside them is
+`0600`. That is the whole rule — two modes, chosen by whether the entry is a
+directory, and no per-file exceptions. The modes are not the thing standing
+between a client and its daemon (that is the token, below). What the rule is for
+is the copy: `tar`, a backup, an image layer. Modes travel with the copy, the
+directory's `0700` does not follow it, and a backup on an object store does not
+inherit the permissions of the machine it came from. An app's stdout is where a
+startup banner prints its connection string; `dump.json` carries each app's `env`
+verbatim. Measured before this rule: `dump.json` `0644` with `DB_PASSWORD` in it,
+`logs/*.log` `0644`, `logs/` `0755`, `pm3.log` `0644`.
+
+Each file has a different job, so each one is written a different way. They are
+listed together because the write rules are not interchangeable: two of the bugs
+in this history came from copying the mechanism of a neighbouring file without
+the reason for it.
+
+| File | Written | Why that rule |
+| --- | --- | --- |
+| `daemon.port` | atomic (temp + rename) | `O_TRUNC` leaves an empty file, and an empty port file reads as "no daemon" — a client that looks then spawns a second one. Measured: three daemons from two starts, about one run in fifteen |
+| `daemon.pid` | atomic | same gap, same second daemon |
+| `daemon.token` | atomic, adopted if present | it belongs to the directory, not to one daemon process — regenerating it made a survivor refuse every client the moment the other daemon was killed |
+| `daemon.lock` | **`CreateNew`**, deliberately not atomic | its job is exclusion: create-temp-then-rename would clobber a live lock instead of losing to it, and the mutex would be gone. Its *content* is judged by mtime age |
+| `dump.json` | atomic | the process list, `env` included |
+| `logs/*.log` | append | the rotation policy's business |
+
+`daemon.lock` is the one file here that is deliberately not atomic. What is
+judged instead is its content: the gap between `CreateNew` and the write of the
+pid is empty-file time, and an empty lock is judged by the age of the file — the
+age is a fact about the lock, while a retry count is a guess about how long
+another process needs to perform one write.
+
 ## Environment variables
 
 | Variable | Meaning |

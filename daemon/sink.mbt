@@ -67,6 +67,12 @@ pub async fn LogSink::open(
     mode=@fs.WriteOnly,
     append=true,
     create_mode=@fs.OpenOrCreate,
+    permission=0o600,
+    // `0600`: an app's stdout is where a startup banner prints its connection
+    // string and its token, before anyone thinks about who can read the file.
+    // It was `0644` inside a `0755` `logs/` — inside a `0700` home that changes
+    // nothing, which is the point: it is the copy that leaves the directory
+    // (`tar`, a backup, an image layer) whose mode survives that has to be right.
   )
   let size = @fs.file_size(path) catch { _ => 0L }
   {
@@ -138,11 +144,17 @@ fn LogSink::close_live(self : LogSink) -> Unit {
 /// write (or the runner) retries.
 async fn LogSink::open_live(self : LogSink) -> Unit {
   self.file = Some(
+    // `0600`: an app's stdout is where a startup banner prints its connection
+    // string and its token, before anyone thinks about who can read the file.
+    // It was `0644` inside a `0755` `logs/` — inside a `0700` home that changes
+    // nothing, which is the point: it is the copy that leaves the directory
+    // (`tar`, a backup, an image layer) whose mode survives that has to be right.
     @fs.open(
       self.path,
       mode=@fs.WriteOnly,
       append=true,
       create_mode=@fs.OpenOrCreate,
+      permission=0o600,
     ),
   )
   self.needs_open = false

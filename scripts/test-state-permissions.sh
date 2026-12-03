@@ -58,6 +58,25 @@ wait_for_status s1 online || fail "s1 did not come online"
 [ "$(mode_of "$PM3_HOME/dump.json")" = "600" ] ||
   fail "dump.json is $(mode_of "$PM3_HOME/dump.json"), expected 600 (it carries app env)"
 
+# One rule, no exceptions: `0700` and `0600` for everything pm3 writes. The files
+# were `0644` and `logs/` was `0755`; the point is not the directory they sit in
+# but the copy that leaves it, which keeps their modes and not its own.
+# Directories are `0700` and files are `0600`: a directory needs its execute bit
+# to be traversed, so it is not one rule for both.
+for path in \
+  "$PM3_HOME/daemon.port:600" \
+  "$PM3_HOME/daemon.pid:600" \
+  "$PM3_HOME/pm3.log:600" \
+  "$PM3_HOME/logs:700" \
+  "$PM3_HOME/logs/s1-out.log:600" \
+  "$PM3_HOME/logs/s1-err.log:600"; do
+  name=${path%:*}
+  want=${path##*:}
+  [ -e "$name" ] || fail "missing ${name#"$PM3_HOME"/}"
+  [ "$(mode_of "$name")" = "$want" ] ||
+    fail "${name#"$PM3_HOME"/} is $(mode_of "$name"), expected $want"
+done
+
 # The secret has to actually be in the dump for the mode to mean anything;
 # otherwise this test would pass on a dump that simply forgot the env.
 grep -q "$secret" "$PM3_HOME/dump.json" ||

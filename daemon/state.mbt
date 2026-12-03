@@ -1,5 +1,40 @@
 ///|
 /// Daemon state: the process table, shared log sinks and the rotation policy.
+///
+/// # The files in the state directory
+///
+/// Everything the daemon publishes lives in `PM3_HOME`, and each file has a
+/// different job, so each one has a different rule. They are written down
+/// together because the rules are not interchangeable — two of the bugs in this
+/// history came from copying the mechanism of a neighbouring file without the
+/// reason for it.
+///
+/// `daemon.port`, `daemon.pid` — written once by the daemon at startup, read by
+/// every client. Atomic (`write_file_atomic`: temp then rename), because
+/// `O_TRUNC` leaves an empty file behind and an empty port file does not read as
+/// a half-written answer, it reads as "no daemon" — the client then spawns a
+/// second one. Measured before the fix: three daemons from two starts, about one
+/// run in fifteen.
+///
+/// `daemon.token` — atomic, and `0600`. The credential is the state directory
+/// (`0700`); the token is what keeps the port from being one, for the copy of the
+/// directory whose modes did not survive (`tar`, a backup, an image layer). It is
+/// *adopted* when present rather than regenerated, because it belongs to the
+/// directory and not to one daemon process: regenerating it looked right until
+/// two daemons for one home each wrote their own, and the survivor refused every
+/// client the moment the other one was killed.
+///
+/// `daemon.lock` — deliberately *not* atomic, and the only file here that is not.
+/// Its job is exclusion, so it is created with `CreateNew`: exactly one of two
+/// racing clients gets the name. Create-temp-then-rename would clobber a live
+/// lock instead of losing to it, which removes the mutex rather than making it
+/// safe. What *is* judged carefully is its content: the gap between `CreateNew`
+/// and the write of the pid is empty-file time, and an empty lock is judged by
+/// its mtime age, not by retrying a fixed number of times.
+///
+/// `dump.json` — the process list, `0600` because it carries each app's `env`
+/// verbatim, so it is also a file of the passwords those apps were started with.
+/// `pm3.log` and `logs/` are the rotation policy's business, not the daemon's.
 
 ///|
 /// One supervised application plus its runtime-only handles.
