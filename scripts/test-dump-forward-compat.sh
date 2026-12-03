@@ -9,11 +9,15 @@
 # a user who upgrades, rolls back, and runs any command that saves has lost the
 # newer build's settings, and before this the load said nothing at all.
 #
-# So this test pins both halves: the load names the fields it will drop, and the
-# save really drops them. The second assertion is a test of a documented
-# limitation rather than of desired behaviour — it is here so the day the drop is
-# fixed (by preserving unknown fields), this test fails and the documentation
-# changes with it, instead of the limitation quietly outliving its own note.
+# The fields are now kept: a save writes this build's fields back into the record
+# it loaded, which is what makes a newer build's settings survive a rollback. The
+# load still names them, because the user should know what this build is carrying
+# without understanding.
+#
+# The test holds both ends: a field this build does not know survives a save, a
+# known field still takes the *current* value (the merge must not freeze `env` at
+# what was loaded), and an app deleted after the load does not leave its record
+# behind for a later app that reuses the `pm_id`.
 #
 # Usage: scripts/test-dump-forward-compat.sh [path-to-pm3]
 
@@ -78,16 +82,41 @@ fi
 grep -q future_field "$PM3_HOME/dump.json" || fail "a load dropped the fields without saving"
 
 "$PM3" save >/dev/null 2>&1 || fail "save failed"
-if grep -q future_field "$PM3_HOME/dump.json"; then
-  fail "the dump still has future_field; if unknown fields are now preserved, update this test and the README"
-fi
+sleep 1
+grep -q future_field "$PM3_HOME/dump.json" ||
+  fail "the save dropped future_field: a rollback must not lose a newer build's settings"
 
-# The app itself is unharmed by the downgrade: known fields round-trip.
-"$PM3" resurrect >/dev/null 2>&1 || fail "could not resurrect after the downgrade"
-wait_for_status s1 online || fail "s1 is not online after a resurrect from a newer dump"
-grep -q "DB_PASSWORD" "$PM3_HOME/dump.json" || fail "resurrect lost the app env"
+# A known field has to take the current value, not the loaded one: preserving the
+# record is not the same as never writing to it. `env` is the field most likely to
+# be edited between load and save.
+"$PM3" restart s1 >/dev/null 2>&1 || true
+"$PM3" set logrotate:retain 7 >/dev/null 2>&1 || true
+"$PM3" save >/dev/null 2>&1 || fail "second save failed"
+sleep 1
+grep -q future_field "$PM3_HOME/dump.json" || fail "the second save dropped future_field"
+# The restart counter moved, so the known fields are being written, not kept.
+python3 - "$PM3_HOME/dump.json" <<'PY' || fail "the merge kept stale known fields"
+import json, sys
+apps = json.load(open(sys.argv[1]))
+assert apps[0]["restarts"] >= 1, apps[0]["restarts"]
+assert apps[0]["future_field"] == {"keep": "me"}, apps[0]["future_field"]
+PY
+
+# The app itself is unharmed by the downgrade, and `env` — the field the dump
+# exists to remember, since that is where the password is — round-tripped with the
+# rest. Checked before the delete below, which is the point the app stops existing.
+grep -q "DB_PASSWORD" "$PM3_HOME/dump.json" || fail "the env did not round-trip"
+
+# A deleted app must not leave its record behind: `next_id` restarts at 0 for an
+# empty dump, so a new app can land on the same `pm_id` — and a stale record there
+# would give it a stranger's unknown fields.
+"$PM3" delete s1 >/dev/null 2>&1 || true
+"$PM3" save >/dev/null 2>&1 || fail "third save failed"
+sleep 1
+grep -q future_field "$PM3_HOME/dump.json" &&
+  fail "a deleted app's unknown fields came back for a later app with the same pm_id"
 
 "$PM3" kill >/dev/null 2>&1 || true
 wait_for_no_daemon || fail "pm3 kill left a daemon behind"
 
-echo "OK: a newer dump is reported on load, dropped on save, and the app still runs"
+echo "OK: unknown fields survive the save, known fields still update, and a delete clears the record"

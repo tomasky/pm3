@@ -983,3 +983,47 @@ test "unknown fields across a dump are deduplicated and sorted" {
     0,
   )
 }
+
+///|
+/// A record from a newer pm3 keeps its unknown fields when this build saves.
+///
+/// The raw record is the base and only the names this build owns are overwritten,
+/// so a field a newer pm3 added survives a load and a save instead of being
+/// dropped — a user who upgrades, rolls back and runs any command that saves still
+/// has the newer build's settings when they upgrade again.
+test "merging a record keeps fields it does not know and replaces ones it does" {
+  let raw = @json.parse(
+    "{\"name\":\"s1\",\"script\":\"/bin/sleep\",\"future_field\":{\"keep\":\"me\"},\"env\":{\"A\":\"old\"}}",
+  ) catch {
+    _ => abort("cannot parse the record")
+  }
+  let app = @pm3.App::new("s1", "/bin/sleep", [])
+  app.env.set("A", "new")
+  app.env.set("B", "added")
+  app.restarts = 3
+  let merged = @pm3.merge_app_into(app, raw)
+  match merged {
+    Json::Object(members) => {
+      // The unknown field is still there, with the value the newer build gave it.
+      assert_true(members.contains("future_field"))
+      // A known field takes the current value, not the loaded one: preserving the
+      // record is not the same as never writing to it.
+      assert_true(members.contains("restarts"))
+      let env = match members.get("env") {
+        Some(Json::Object(env)) => env
+        _ => abort("env is not an object after the merge")
+      }
+      assert_eq(env.get("A"), Some(Json::string("new")))
+      assert_eq(env.get("B"), Some(Json::string("added")))
+    }
+    _ => abort("merge did not return an object")
+  }
+  // A record that is not an object is not a base worth keeping.
+  let not_a_record = @json.parse("\"nope\"") catch {
+    _ => abort("cannot parse the record")
+  }
+  match @pm3.merge_app_into(app, not_a_record) {
+    Json::Object(_) => ()
+    _ => abort("a non-object raw record was used as a base")
+  }
+}

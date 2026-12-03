@@ -153,6 +153,8 @@ pub fn logrotate_to_json(LogrotateConfig) -> @json.Json
 
 pub fn logrotate_to_toml(LogrotateConfig) -> String
 
+pub fn merge_app_into(App, @json.Json) -> @json.Json
+
 pub fn next_cron_fire(CronSpec, Int64, Int32) -> Int64?
 
 pub fn pad_left_text(String, Int32, Char) -> String

@@ -8,6 +8,7 @@ import {
   "moonbitlang/async/fs",
   "moonbitlang/async/process",
   "moonbitlang/core/debug",
+  "moonbitlang/core/json",
 }
 
 // Values
@@ -155,6 +156,7 @@ pub struct DaemonState {
   compress_queue : @aqueue.Queue[String]
   mut port : Int32
   mut token : String
+  raw_apps : Map[Int32, @json.Json]
   mut conns : Int32
 }
 pub fn DaemonState::add(Self, @pm3.App) -> Managed

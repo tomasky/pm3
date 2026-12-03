@@ -41,6 +41,16 @@ pub struct DaemonState {
   /// directory, so the permission on that directory decides who may drive the
   /// daemon — not the fact that they can reach `127.0.0.1`.
   mut token : String
+  /// The raw `dump.json` record each app was loaded from, keyed by `pm_id`.
+  ///
+  /// Kept so `save` can write this build's fields back into the record they came
+  /// from instead of re-encoding from `App` alone. A field a newer pm3 added then
+  /// survives a load and a save; re-encoding would drop it, and the load of a
+  /// downgrade is the only moment anything could still name it. Cleared on
+  /// `remove` because `pm_id`s are not reused within a life of the state, but a
+  /// dump reloaded after every app was deleted starts at `0` again — and a stale
+  /// record there would attach a stranger's fields to a new app.
+  raw_apps : Map[Int32, Json]
   /// Connections being served right now. `accept_loop` uses it to cap how many
   /// a local process can hold open: every one of them costs a descriptor and up
   /// to `max_request_bytes` of buffer, and without a cap a client that opens
@@ -65,6 +75,7 @@ pub fn DaemonState::new(
     compress_queue: @aqueue.Queue::Queue(kind=@aqueue.Unbounded),
     port: 0,
     token: "",
+    raw_apps: Map([]),
     conns: 0,
   }
 }
@@ -150,6 +161,7 @@ pub fn DaemonState::add(self : DaemonState, app : @pm3.App) -> Managed {
 /// Remove an app from the table.
 pub fn DaemonState::remove(self : DaemonState, id : Int32) -> Unit {
   self.apps.remove(id)
+  self.raw_apps.remove(id)
 }
 
 ///|
@@ -200,12 +212,22 @@ pub async fn DaemonState::load(self : DaemonState) -> Unit {
     }
   }
   // Said here, at the one moment the information still exists: after the next
-  // `save` the fields are gone and nothing can name them any more. A downgrade
-  // is the case this is for — a dump written by a newer pm3 carries settings
-  // this build does not implement, and saving over it keeps only the fields it
-  // does. That is the same bookkeeping as `with_app_defaults` in the other
-  // direction, except that a missing field is filled in and an unknown one is
-  // dropped silently and permanently.
+  // Kept for `save`: the record is the base this build's fields are written
+  // back into, which is what makes a field from a newer pm3 survive the round
+  // trip. `app_records_from_json` decodes in order, so the items line up.
+  self.raw_apps.clear()
+  match parsed {
+    Json::Array(items) => {
+      let mut i = 0
+      for app in apps {
+        if i < items.length() {
+          self.raw_apps.set(app.pm_id, items[i])
+        }
+        i = i + 1
+      }
+    }
+    _ => ()
+  }
   let unknown = @pm3.unknown_app_fields_in_list(parsed)
   if unknown.length() > 0 {
     daemon_log(
@@ -234,9 +256,14 @@ pub async fn DaemonState::load(self : DaemonState) -> Unit {
 /// bad permission here means the next start comes up with a stale process
 /// list, and silence would leave that invisible.
 pub async fn DaemonState::save(self : DaemonState) -> Unit {
-  let apps : Array[@pm3.App] = []
+  let apps : Array[Json] = []
   for managed in self.ordered() {
-    apps.push(managed.app)
+    let app = managed.app
+    let record = match self.raw_apps.get(app.pm_id) {
+      Some(raw) => @pm3.merge_app_into(app, raw)
+      None => @json.to_json(app)
+    }
+    apps.push(record)
   }
   let text = @json.to_json(apps).stringify()
   // `0600`: the dump carries each app's `env` verbatim, so the file the daemon

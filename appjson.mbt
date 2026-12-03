@@ -84,6 +84,35 @@ pub fn unknown_app_fields_in_list(json : Json) -> Array[String] {
 }
 
 ///|
+/// This build's view of `app`, written back into the record it was loaded from.
+///
+/// The raw record is the *base* and only the names this build owns are
+/// overwritten, so a field a newer pm3 added survives a load and a save instead of
+/// being dropped. The reverse would be to encode `app` alone and lose them — which
+/// is what this file did until `unknown_app_fields` named the loss: a downgrade
+/// then any command that saves, and the newer build's settings were gone with
+/// nothing said.
+///
+/// Overwriting rather than merging deeply is deliberate: a known field is this
+/// build's to define, and half of `env` from here with half from a newer build
+/// would be a record neither build wrote.
+pub fn merge_app_into(app : App, raw : Json) -> Json {
+  match (raw, @json.to_json(app)) {
+    (Json::Object(members), Json::Object(fields)) => {
+      for key, value in fields {
+        members.set(key, value)
+      }
+      // The same map the caller passed in: `Json::Object` is a view, so there is
+      // nothing to copy back and nothing to construct.
+      raw
+    }
+    // A raw item that is not an object (a dump someone hand-edited into an array
+    // of strings) is not a base worth keeping.
+    _ => @json.to_json(app)
+  }
+}
+
+///|
 /// Decode a JSON list of `App` records as one daemon reported them. `None`
 /// means the payload is not a list of apps this build can read, so a caller
 /// can report a real error instead of showing an empty process list.
