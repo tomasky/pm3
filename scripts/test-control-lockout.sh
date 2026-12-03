@@ -108,18 +108,44 @@ done
 [ "$waited" -lt 15 ] ||
   fail "15s of a held flood and the daemon is still unreachable: the cap is a lockout"
 
-# 5. The app was never touched by any of this.
+# 5. The deadline is a deadline, not a per-byte idle timeout. The flood above
+#    cannot tell those apart: its 72 over-cap connections are refused for capacity,
+#    which looks like being cut. So this phase stays *under* the cap — 20 drips
+#    against a cap of 128 — where the only thing that can end a socket is the
+#    deadline, and `drip_timing.py` reads the answer each socket gets.
+#
+#    The reading is the measurement, and the first version of this phase proved it:
+#    it only wrote, and counted a write error as "cut". Measured, that reported
+#    100 sockets cut at 5.0s as held until 12s — TCP accepts a write to a closed
+#    socket until the reset comes back — and the conclusion drawn from it, "the
+#    deadline fires late", was wrong. Writing here sees the close; the number that
+#    means something is when the answer arrives:
+#
+#        conn 19: ended at 5002ms: b'{"ok":false,"msg":"refused: no request within ...'
+#        summary: opened=20 ended=20 named=20 worst_lifetime=5012ms
+python3 scripts/drip_timing.py "$port" 20 8 >"$PM3_HOME/drip.log" 2>&1 ||
+  fail "a drip outlived the deadline: $(tail -1 "$PM3_HOME/drip.log")"
+tail -1 "$PM3_HOME/drip.log" | grep -q 'ended=20 named=20 ' ||
+  fail "not every drip was cut by the deadline: $(tail -1 "$PM3_HOME/drip.log")"
+grep -q 'no request within' "$PM3_HOME/drip.log" ||
+  fail "the daemon cut the drips without saying why"
+tail -1 "$PM3_HOME/drip.log" | sed 's/^/  /' >&2
+# The daemon is still the daemon after being dripped at: not stabbed, not stale.
+"$PM3" list >/dev/null 2>&1 || fail "control is missing after the drip phase"
+
+
+# 6. The app was never touched by any of this.
 status_of s1 | grep -q online || fail "s1 is not online after the flood"
 
-# 6. The token still decides: a connection that does finish a request with the
+# 7. The token still decides: a connection that does finish a request with the
 #    wrong token is refused for that reason, not for capacity.
 python3 scripts/token_probe.py "$port" "wrong-token" "$token" ||
   fail "a wrong token was not refused while the daemon was under load"
 
-# 7. Now that control is back, the kill has to work — the way out that SIGKILL
+# 8. Now that control is back, the kill has to work — the way out that SIGKILL
 #    used to be.
 "$PM3" kill >/dev/null 2>&1 || fail "pm3 kill failed after control returned"
 wait_for_no_daemon || fail "pm3 kill left a daemon behind"
 wait "$flood" 2>/dev/null || true
 
-echo "OK: the flood was refused and named as such, and control came back while it held"
+echo "OK: refusals name themselves and exit non-zero, a drip is still cut at the deadline, and control returns"

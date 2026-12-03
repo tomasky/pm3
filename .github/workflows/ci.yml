@@ -104,7 +104,10 @@ jobs:
           shellcheck -x install.sh scripts/*.sh
           # The end-to-end suites shell out to this; a syntax error in it would
           # only show up in the step that measures the token, not here.
-          python3 -m py_compile scripts/token_probe.py
+          # Every helper, not the one this line was written for: a probe that does
+          # not compile is a suite that fails at the point it is needed, and this
+          # list is easy to leave one file behind.
+          python3 -m py_compile scripts/*.py
 
   npm:
     name: lint the npm wrapper

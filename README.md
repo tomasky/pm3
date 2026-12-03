@@ -851,7 +851,10 @@ every supervised app.
 
 A connection that has not named its request in five seconds gives its slot back.
 The deadline is not about slow machines — the client writes its request
-immediately after `connect` — it is what keeps the cap from being a lockout.
+immediately after `connect` — it is what keeps the cap from being a lockout. It is
+a deadline on the *read*, not an idle timeout: a client that drips a byte every
+four seconds and never a newline is cut at 5002ms like any other, measured, and
+told why.
 Measured before it: 128 connections that sent nothing held every slot, and then
 
     list exit=1 :  >>>> In-memory pm3 is out-of-date, do:
