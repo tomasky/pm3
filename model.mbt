@@ -372,7 +372,19 @@ pub fn App::should_restart(self : App, code : Int32) -> Bool {
   if self.stop_exit_codes.contains(code) {
     return false
   }
-  self.max_restarts <= 0 || self.restarts < self.max_restarts
+  // The budget is for *unstable* restarts, as in PM2: a run longer than
+  // `min_uptime` resets `unstable_restarts`, so an app that restarts after a
+  // stable run is never errored by the budget. Measured before this: a script
+  // that slept 2s and exited, with `max_restarts: 2`, reached `errored` at t=6s
+  // with `unstable_restarts: 0` — healthy by PM2's definition, stopped by ours,
+  // because the test was on the *total* restart count.
+  //
+  // `max_restarts: 0` means *no* restarts, not unlimited: `0 < 0` is false, so
+  // the first exit errors the app out. That is PM2's reading too —
+  // `unstable_restarts >= max_restarts` holds at 0 — and the other reading was
+  // measured into a hazard: an instantly-exiting script restarted 296 times and
+  // wrote 952 log lines in two seconds, each restart writing `dump.json` twice.
+  self.unstable_restarts < self.max_restarts
 }
 
 ///|

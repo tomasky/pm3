@@ -477,3 +477,62 @@ async test "writing a state file never leaves it empty" {
     _ => ()
   }
 }
+
+///|
+/// The restart budget counts *unstable* restarts, not total ones.
+///
+/// A run longer than `min_uptime` resets `unstable_restarts`, so an app that
+/// restarts after a stable run is never errored by the budget — PM2's rule, and
+/// what `record_restart` was already computing. The check used the total restart
+/// count instead, so a script that slept 2s and exited reached `errored` after
+/// `max_restarts` restarts with `unstable_restarts: 0`: healthy by every
+/// definition but this one.
+test "a stable run does not spend the restart budget" {
+  let app = @pm3.App::new("stable", "/bin/true", [])
+  app.max_restarts = 2
+  app.min_uptime = 1000
+  app.desired_state = @pm3.status_online
+  // Two restarts, each after a run well past `min_uptime`. `mark_started` stamps
+  // `last_start_ms` with *now*, which would make the run instantaneous and the
+  // restart unstable — so the clock is wound back before the exit is recorded.
+  for _ in 0..<5 {
+    app.mark_started(4242)
+    app.last_start_ms = @env.now().reinterpret_as_int64() - 5000L
+    app.record_restart()
+    assert_true(app.should_restart(0))
+  }
+  assert_eq(app.unstable_restarts, 0)
+  assert_true(app.restarts >= 5)
+}
+
+///|
+/// `max_restarts: 0` means no restarts, not unlimited.
+///
+/// The other reading — `0` as "never stop restarting" — turned an
+/// instantly-exiting script into 296 restarts and 952 log lines in two seconds,
+/// each restart writing `dump.json` twice. PM2 reads it this way round too:
+/// `unstable_restarts >= max_restarts` holds at 0, so the first exit errors it
+/// out.
+test "a zero restart budget errors out instead of restarting forever" {
+  let app = @pm3.App::new("spin", "/bin/true", [])
+  app.max_restarts = 0
+  app.desired_state = @pm3.status_online
+  // No restart has happened yet and the budget is already spent.
+  assert_false(app.should_restart(1))
+}
+
+///|
+/// A crash loop still spends the budget: the fix must not have made crashes
+/// free. Five instant restarts with a budget of five, then errored.
+test "an unstable crash loop still exhausts the budget" {
+  let app = @pm3.App::new("crash", "/bin/true", [])
+  app.max_restarts = 5
+  app.min_uptime = 60_000
+  app.desired_state = @pm3.status_online
+  for _ in 0..<5 {
+    app.mark_started(4242)
+    app.record_restart()
+  }
+  assert_eq(app.unstable_restarts, 5)
+  assert_false(app.should_restart(1))
+}

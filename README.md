@@ -297,6 +297,11 @@ Every `start` option has a config key of the same name:
 An unknown key is an error, not a shrug — a misspelled `max_memory_restart`
 fails immediately instead of silently leaving the limit off.
 
+`max_restarts` counts *unstable* restarts: a run longer than `min_uptime` resets
+the count, so an app that restarts after a healthy run is never errored by the
+budget. `max_restarts = 0` means no restarts at all — the first exit errors the app
+out — which is PM2's reading of the same number.
+
 **Paths are resolved against the config file, not the working directory.**
 A checked-in `pm3.toml` therefore behaves the same whether pm3 is run from the
 repository root, a subdirectory, or a cron job. `cwd` defaults to the config
