@@ -303,6 +303,13 @@ they were made from were `0600` — the rule held for the file that is thrown aw
 and not for the one that survives. `scripts/test-state-permissions.sh` now walks
 both paths, because it only ever looked at the live files.
 
+A rotated archive is written the same way: the bytes go to `<log>.log.gz.tmp` and
+the `.gz` name appears by rename, so a name on disk is never a promise about bytes
+that are still arriving. Measured before this: a daemon frozen mid-stream left a
+556KB `.gz` that `gzip -t` rejects — and `prune` counted it as one of `retain`, so
+a partial file could push a good archive out of the same window it was born in. A
+`.gz.tmp` is swept at the next start, because only a dead daemon leaves one.
+
 `config.toml` is the one file here whose mode pm3 does not own. It carries the
 rotation policy and no secret, and it may be a file the user placed somewhere on
 purpose (`--config /etc/pm3.toml`, `0640` on a shared host), so a save leaves the

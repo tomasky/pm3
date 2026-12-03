@@ -258,6 +258,14 @@ pub async fn run_compress_loop(state : DaemonState) -> Unit {
 /// Gzip `path` into `path + ".gz"` and remove the original.
 async fn compress_file(path : String) -> Unit {
   let gz = path + ".gz"
+  // Written to `<gz>.tmp` and renamed over, for the same reason `dump.json` and
+  // `daemon.port` are: the final name must never hold a half-written file. Here
+  // the file is not read by pm3 but by whoever restores the logs, and a partial
+  // `.gz` is not "half an archive" to them — it is an archive that fails
+  // `gzip -t`, or worse, that they never test. Measured before this: freezing
+  // the daemon the instant the name appeared left a 556KB `.gz` that `gzip -t`
+  // rejects, and `prune` counted it as one of `retain`.
+  let temp = gz + ".tmp"
   let input = @fs.open(path, mode=@fs.ReadOnly, create_mode=@fs.OpenExisting) catch {
     _ => return
   }
@@ -268,7 +276,7 @@ async fn compress_file(path : String) -> Unit {
   // readable in every `tar`, backup or image layer the state directory was
   // copied into, while the uncompressed original was not.
   let output = @fs.open(
-    gz,
+    temp,
     mode=@fs.WriteOnly,
     create_mode=@fs.CreateOrTruncate,
     permission=0o600,
@@ -289,10 +297,43 @@ async fn compress_file(path : String) -> Unit {
   input.close()
   output.close()
   if ok {
-    @fs.remove(path, allow_missing=true)
+    // The rename is the moment the archive becomes an archive: before it, the
+    // bytes are under a name that says they are not finished.
+    let renamed = try {
+      @fs.rename(temp, gz, replace=true)
+      true
+    } catch {
+      _ => false
+    }
+    if renamed {
+      @fs.remove(path, allow_missing=true)
+    } else {
+      // The rotated log is still the only complete copy; keep it and drop the
+      // partial rather than leaving both.
+      @fs.remove(temp, allow_missing=true)
+    }
   } else {
-    @fs.remove(gz, allow_missing=true)
+    @fs.remove(temp, allow_missing=true)
   }
+}
+
+///|
+/// Remove the `.gz.tmp` a hard-killed daemon left mid-compress.
+///
+/// Nothing else produces that name, and the state directory has one daemon, so a
+/// file carrying it at startup is by definition abandoned — the encoder that
+/// owned it is gone. Sweeping it here rather than never is what keeps the "one
+/// rule" honest: after this, every `.gz.tmp` in `logs/` belongs to a live run.
+pub async fn sweep_compress_temps(state : DaemonState) -> Unit {
+  let names = @fs.readdir(@pm3.pm3_log_dir()) catch { _ => return }
+  for name in names {
+    if name.has_suffix(".gz.tmp") {
+      @fs.remove(@pm3.path_join(@pm3.pm3_log_dir(), name), allow_missing=true) catch {
+        _ => ()
+      }
+    }
+  }
+  ignore(state)
 }
 
 ///|

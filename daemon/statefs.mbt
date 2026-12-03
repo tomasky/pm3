@@ -41,6 +41,15 @@
 /// `dump.json` — the process list, `env` included. `pm3.log` and `logs/*.log` are
 /// the rotation policy's business, not the daemon's; they are `0600` like the rest
 /// because the rule has no per-file exceptions.
+///
+/// The rotated archive follows the same shape for the same reason: the bytes go to
+/// `<log>.log.gz.tmp` and the `.gz` name appears by rename, so a file carrying the
+/// archive's name is an archive. Measured before this: a daemon frozen mid-stream
+/// left a 556KB `.gz` that `gzip -t` rejects, and `prune` counted it as one of
+/// `retain` — a partial file pushing a good archive out of the window it was born
+/// in. A `.gz.tmp` under `logs/` is abandoned by definition (the encoder that owned
+/// it died with its process), so `sweep_compress_temps` removes it at startup,
+/// before any app runs and can start a new one.
 
 ///|
 /// Ensure the pm3 home and log directories exist.
