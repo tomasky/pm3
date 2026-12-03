@@ -1,6 +1,5 @@
 import {
   "kupas/pm3/client",
-  "moonbitlang/async",
   "moonbitlang/async/stdio",
 }
 

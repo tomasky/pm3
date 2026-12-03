@@ -281,10 +281,24 @@ pub async fn stop_managed(state : DaemonState, managed : Managed) -> Unit {
   if app.status == @pm3.status_online || app.status == @pm3.status_launching {
     app.status = @pm3.status_stopping
   }
-  match managed.proc {
+  // The supervisor reads `/proc/<pid>/stat` between recording the pid and
+  // storing the process, so a stop can land with `app.pid` set and
+  // `managed.proc` still empty. Matching only on `managed.proc` made that stop
+  // kill nothing and leave the app running as `online` — the user's stop lost
+  // to a boot that had already happened. The recorded pid is used when its
+  // start time still matches, so a recycled number is not signalled.
+  let target = match managed.proc {
+    Some(proc) => Some(proc.pid)
+    None =>
+      if app.pid > 0 && pid_is(app.pid, app.pid_start) {
+        Some(app.pid)
+      } else {
+        None
+      }
+  }
+  match target {
     None => ()
-    Some(proc) => {
-      let pid = proc.pid
+    Some(pid) => {
       // The whole tree is signalled, not just the child pm3 spawned: a shell
       // wrapper, `npm start` or a forking daemon puts the real work in
       // grandchildren, and leaving them behind means the port is still taken

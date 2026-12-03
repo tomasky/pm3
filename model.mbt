@@ -268,7 +268,16 @@ pub fn App::wants_stop(self : App) -> Bool {
 /// Record that the process just started.
 pub fn App::mark_started(self : App, pid : Int32) -> Unit {
   self.pid = pid
-  self.status = status_online
+  // A stop that arrived while the spawn was in flight owns the outcome. Claiming
+  // `online` here would report a process as running that the user already asked
+  // to stop, and the stop path may have run before there was a pid to signal —
+  // the supervisor signals what it found only after this returns (PM2 7.1.3
+  // fixed the same race in #6178).
+  if self.wants_stop() {
+    self.status = status_stopping
+  } else {
+    self.status = status_online
+  }
   self.started_at = @env.now().reinterpret_as_int64()
   self.last_start_ms = self.started_at
   self.exit_code = 0

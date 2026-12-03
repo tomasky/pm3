@@ -325,7 +325,7 @@ pub fn App::command_display(Self) -> String
 pub fn App::command_line(Self) -> (String, Array[String])
 pub fn App::display_pid(Self) -> Int32
 pub fn App::equal(Self, Self) -> Bool
-pub fn App::from_json(@json.Json, @json.JsonPath) -> Self raise @json.JsonDecodeError
+pub fn App::from_json(@json.Json, @json.DecodeContext) -> Self raise @json.JsonDecodeError
 pub fn App::is_online(Self) -> Bool
 pub fn App::mark_exited(Self, Int32) -> Unit
 pub fn App::mark_started(Self, Int32) -> Unit
@@ -387,7 +387,7 @@ pub struct LogrotateConfig {
   mut max_age_days : Int32
 }
 pub fn LogrotateConfig::equal(Self, Self) -> Bool
-pub fn LogrotateConfig::from_json(@json.Json, @json.JsonPath) -> Self raise @json.JsonDecodeError
+pub fn LogrotateConfig::from_json(@json.Json, @json.DecodeContext) -> Self raise @json.JsonDecodeError
 pub fn LogrotateConfig::not_equal(Self, Self) -> Bool
 pub fn LogrotateConfig::set_field(Self, String, String) -> Result[Unit, String]
 pub fn LogrotateConfig::to_display(Self) -> String
@@ -402,7 +402,7 @@ pub(all) struct Request {
   flags : Map[String, Bool]
 }
 pub fn Request::equal(Self, Self) -> Bool
-pub fn Request::from_json(@json.Json, @json.JsonPath) -> Self raise @json.JsonDecodeError
+pub fn Request::from_json(@json.Json, @json.DecodeContext) -> Self raise @json.JsonDecodeError
 pub fn Request::new(String) -> Self
 pub fn Request::not_equal(Self, Self) -> Bool
 pub fn Request::to_json(Self) -> @json.Json
@@ -416,7 +416,7 @@ pub(all) struct Response {
   data : @json.Json
 }
 pub fn Response::failure(String) -> Self
-pub fn Response::from_json(@json.Json, @json.JsonPath) -> Self raise @json.JsonDecodeError
+pub fn Response::from_json(@json.Json, @json.DecodeContext) -> Self raise @json.JsonDecodeError
 pub fn Response::success(String) -> Self
 pub fn Response::success_data(String, @json.Json) -> Self
 pub fn Response::to_json(Self) -> @json.Json

@@ -402,3 +402,41 @@ test "only a failed check fails the command" {
   )
   assert_false(@daemon.checks_failed([]))
 }
+
+///|
+/// A stop that arrives while a spawn is in flight owns the outcome.
+///
+/// The supervisor reads `/proc/<pid>/stat` between `mark_started` and
+/// `managed.proc = Some(...)`, and that read awaits, so a `pm3 stop` can land
+/// with the pid recorded and the handle not yet stored. `mark_started` used to
+/// claim `online` unconditionally, which reported a process as running that the
+/// user had already asked to stop. PM2 7.1.3 fixed the same race in #6178.
+test "a launch that a stop overtook does not report online" {
+  let app = @pm3.App::new("s1", "/bin/sleep", [])
+  app.desired_state = @pm3.status_stopped
+  app.status = @pm3.status_launching
+  app.mark_started(4242)
+  // The pid is recorded, because the supervisor signals it — but the status
+  // must not claim the app is up.
+  assert_eq(app.pid, 4242)
+  assert_eq(app.status, @pm3.status_stopping)
+  assert_false(app.is_online())
+  // The exit that follows is an intentional stop, not a crash.
+  app.mark_exited(0)
+  assert_eq(app.status, @pm3.status_stopped)
+  assert_false(app.should_restart(0))
+}
+
+///|
+/// The ordinary launch is unchanged: no stop was requested, so it is online and
+/// an exit is a crash.
+test "a launch with no stop requested still reports online" {
+  let app = @pm3.App::new("s1", "/bin/sleep", [])
+  app.desired_state = @pm3.status_online
+  app.mark_started(4242)
+  assert_eq(app.status, @pm3.status_online)
+  assert_true(app.is_online())
+  app.mark_exited(1)
+  assert_eq(app.status, @pm3.status_errored)
+  assert_true(app.should_restart(1))
+}
