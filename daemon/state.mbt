@@ -32,6 +32,16 @@ pub struct DaemonState {
   /// Rotated files waiting to be gzipped.
   compress_queue : @async.Queue[String]
   mut port : Int32
+  /// The secret every request has to carry. Written `0600` in the state
+  /// directory, so the permission on that directory decides who may drive the
+  /// daemon — not the fact that they can reach `127.0.0.1`.
+  mut token : String
+  /// Connections being served right now. `accept_loop` uses it to cap how many
+  /// a local process can hold open: every one of them costs a descriptor and up
+  /// to `max_request_bytes` of buffer, and without a cap a client that opens
+  /// sockets and never sends anything drives the daemon into the OOM killer —
+  /// taking every supervised app with it.
+  mut conns : Int32
 }
 
 ///|
@@ -49,6 +59,8 @@ pub fn DaemonState::new(
     sinks: Map([]),
     compress_queue: @aqueue.Queue::Queue(kind=@aqueue.Unbounded),
     port: 0,
+    token: "",
+    conns: 0,
   }
 }
 

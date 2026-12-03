@@ -152,6 +152,8 @@ pub struct DaemonState {
   sinks : Map[String, LogSink]
   compress_queue : @aqueue.Queue[String]
   mut port : Int32
+  mut token : String
+  mut conns : Int32
 }
 pub fn DaemonState::add(Self, @pm3.App) -> Managed
 pub fn DaemonState::find_by_name(Self, String) -> Managed?

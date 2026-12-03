@@ -135,4 +135,10 @@ for _ in $(seq 50); do
 done
 [ "$(daemon_count)" -eq 0 ] || fail "pm3 kill left a daemon behind"
 
+# The token belongs to the state directory, not to one daemon: after the orphan
+# is gone the survivor must still answer, which it cannot if the orphan
+# overwrote the file with its own secret.
+[ -s "$PM3_HOME/daemon.token" ] || fail "no token after --fix"
+"$PM3" list >/dev/null 2>&1 || fail "the survivor refuses clients after --fix"
+
 echo "OK: --fix removed the orphan and ended the ${copies_before}-copy stray"

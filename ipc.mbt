@@ -75,6 +75,9 @@ pub(all) struct Request {
   args : Array[String]
   opts : Map[String, String]
   flags : Map[String, Bool]
+  /// The secret from `daemon.token`. Empty on a request built before the
+  /// daemon published one, which the daemon refuses like any other bad token.
+  mut token : String
 }
 
 ///|
@@ -89,13 +92,13 @@ pub(all) struct Response {
 ///|
 /// A request with a command name and no arguments.
 pub fn Request::new(cmd : String) -> Request {
-  { cmd, args: [], opts: Map([]), flags: Map([]), }
+  { cmd, args: [], opts: Map([]), flags: Map([]), token: "", }
 }
 
 ///|
 /// A request with positional arguments.
 pub fn Request::with_args(cmd : String, args : Array[String]) -> Request {
-  { cmd, args, opts: Map([]), flags: Map([]), }
+  { cmd, args, opts: Map([]), flags: Map([]), token: "", }
 }
 
 ///|
@@ -117,6 +120,80 @@ pub fn Response::failure(msg : String) -> Response {
 }
 
 ///|
+/// Fill in the fields a request written by another pm3 build did not have.
+///
+/// A client and a daemon on one machine can be different builds — `pm3
+/// update` restarts the daemon from the new binary, and until then an old one
+/// answers. A missing `token` has to decode to the empty string the daemon
+/// rejects, not to "this request is malformed", so the version handshake in
+/// `pm3 list` still gets far enough to say so.
+pub fn with_request_defaults(json : Json) -> Json {
+  match json {
+    Json::Object(members) =>
+      match @json.to_json(Request::new("")) {
+        Json::Object(defaults) =>
+          for key, value in defaults {
+            if !members.contains(key) {
+              members.set(key, value)
+            }
+          }
+        _ => ()
+      }
+    _ => ()
+  }
+  json
+}
+
+///|
+/// Lowercase hex, the form the token is written in.
+pub fn hex_encode(bytes : Bytes) -> String {
+  let digits = "0123456789abcdef"
+  let buf = StringBuilder()
+  for i in 0..<bytes.length() {
+    let b = bytes[i].to_int()
+    match digits.get_char((b >> 4) & 0xF) {
+      Some(c) => buf.write_char(c)
+      None => ()
+    }
+    match digits.get_char(b & 0xF) {
+      Some(c) => buf.write_char(c)
+      None => ()
+    }
+  }
+  buf.to_string()
+}
+
+///|
+/// Compare two secrets without leaking where they differ through timing.
+///
+/// A per-byte early return would let a local process learn the token one byte
+/// at a time from the daemon's response time. The comparison is over every
+/// byte of the longer string, so the work does not depend on the match.
+pub fn token_matches(expected : String, given : String) -> Bool {
+  if expected.length() == 0 || given.length() == 0 {
+    return false
+  }
+  let n = if expected.length() > given.length() {
+    expected.length()
+  } else {
+    given.length()
+  }
+  let mut diff = expected.length() ^ given.length()
+  for i in 0..<n {
+    let a = match expected.get_char(i) {
+      Some(c) => c.to_int()
+      None => 0
+    }
+    let b = match given.get_char(i) {
+      Some(c) => c.to_int()
+      None => 0
+    }
+    diff = diff | (a ^ b)
+  }
+  diff == 0
+}
+
+///|
 /// Encode a request as a single newline-terminated line.
 pub fn encode_request(request : Request) -> String {
   @json.to_json(request).stringify() + "\n"
@@ -131,7 +208,7 @@ pub fn encode_response(response : Response) -> String {
 ///|
 /// Decode one request line.
 pub fn decode_request(line : String) -> Request? {
-  Some(@json.from_json(@json.parse(line))) catch {
+  Some(@json.from_json(with_request_defaults(@json.parse(line)))) catch {
     _ => None
   }
 }

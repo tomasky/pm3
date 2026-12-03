@@ -878,3 +878,31 @@ test "parse_size refuses what Int64 cannot hold" {
   )
   assert_eq(@pm3.parse_size("8388608tb"), None)
 }
+
+///|
+/// The token is the thing standing between a local user and a root daemon that
+/// spawns processes, so its comparison must not leak where the strings differ.
+test "a token is compared whole, and never matches empty" {
+  assert_true(@pm3.token_matches("abc123", "abc123"))
+  assert_false(@pm3.token_matches("abc123", "abc124"))
+  assert_false(@pm3.token_matches("abc123", "abc12"))
+  assert_false(@pm3.token_matches("abc123", "abc1234"))
+  assert_false(@pm3.token_matches("abc123", ""))
+  // A daemon with no token must refuse, not accept everything.
+  assert_false(@pm3.token_matches("", ""))
+  assert_false(@pm3.token_matches("", "whatever"))
+}
+
+///|
+/// The token is hex so it survives being written to a file and read back by a
+/// shell or a `pm3 logs` on the same line.
+test "a 32-byte token is 64 bytes of lowercase hex" {
+  let bytes : Bytes = b"0123456789abcdef0123456789abcdef"
+  assert_eq(
+    @pm3.hex_encode(bytes),
+    "3031323334353637383961626364656630313233343536373839616263646566",
+  )
+  assert_eq(@pm3.hex_encode(b""), "")
+  let all : Bytes = b"\x00\x0f\x10\xff"
+  assert_eq(@pm3.hex_encode(all), "000f10ff")
+}

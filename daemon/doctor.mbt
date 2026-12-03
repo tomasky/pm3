@@ -356,6 +356,35 @@ pub async fn run_checks(home : String, survivor : Int32?) -> Array[Check] {
       }
     },
   )
+  // daemon.token: the credential every request carries. A daemon that runs
+  // while the file is missing or too short refuses every client, and the
+  // reason is not in any other row.
+  let token_size = @fs.file_size(@pm3.pm3_token_path()) catch { _ => -1L }
+  checks.push(
+    if daemons.length() == 0 {
+      {
+        name: "daemon.token",
+        state: if token_size >= 0L {
+          Warn
+        } else {
+          Ok
+        },
+        detail: if token_size >= 0L {
+          "left behind by a stopped daemon"
+        } else {
+          "absent, no daemon to authenticate with"
+        },
+      }
+    } else if token_size < 32L {
+      {
+        name: "daemon.token",
+        state: Fail,
+        detail: "missing or too short while a daemon runs; every request is refused",
+      }
+    } else {
+      { name: "daemon.token", state: Ok, detail: "present", }
+    },
+  )
   // The saved process list: readable, writable, and not empty.
   let dump_path = @pm3.pm3_dump_path()
   let dump_size = @fs.file_size(dump_path) catch { _ => -1L }

@@ -625,6 +625,104 @@ async fn dispatch(
 }
 
 ///|
+/// The token for this state directory: the one already there, or a fresh one.
+///
+/// Adopted rather than replaced, because the token belongs to the directory and
+/// not to one daemon process. Two daemons for a home used to each write their
+/// own, so the moment `pm3 doctor --fix` killed the one whose token won the
+/// race, the survivor answered no client — every command was refused by the
+/// daemon that was left.
+async fn load_or_create_token() -> String? {
+  let existing = (@fs.read_file(@pm3.pm3_token_path()).text() catch { _ => "" })
+    .trim()
+    .to_owned()
+  if existing.length() >= 32 {
+    return Some(existing)
+  }
+  // First daemon for this home, or a token too short to be one of ours.
+  match new_token() {
+    None => None
+    Some(token) =>
+      // The file decides who may drive this home, so it is created `0600` in
+      // the same call that creates it — a write-then-chmod leaves a window
+      // where another user can read it.
+      try {
+        @fs.write_file(
+          @pm3.pm3_token_path(),
+          token,
+          create_mode=@fs.CreateOrTruncate,
+          permission=0o600,
+        )
+        Some(token)
+      } catch {
+        _ => None
+      }
+  }
+}
+
+///|
+/// A fresh 32-byte secret, hex-encoded, from `/dev/urandom`.
+///
+/// `None` when the kernel has no `/dev/urandom`; the daemon then refuses to
+/// start rather than accept commands it cannot authenticate.
+async fn new_token() -> String? {
+  let file = @fs.open("/dev/urandom", mode=@fs.ReadOnly) catch {
+    _ => return None
+  }
+  defer file.close()
+  let bytes = file.read_exactly(32) catch { _ => return None }
+  Some(@pm3.hex_encode(bytes))
+}
+
+///|
+/// How many connections may be served at once: 128.
+///
+/// The CLI opens one connection per command and closes it, so anything near
+/// this is not a busy machine — it is a client that stopped reading, or one
+/// that opened sockets to see what happens.
+let max_connections : Int32 = 128
+
+///|
+/// The longest request line the daemon reads: 8 MiB.
+///
+/// A config file carrying thousands of apps is sent as one line, so the cap has
+/// to be generous, but `read_until` had none at all — a local process that
+/// opened the port and sent bytes without a newline grew the daemon's buffer
+/// until the OOM killer took it, and with it every supervised app. Reading in
+/// bounded chunks makes the limit a constant instead of the machine's memory.
+let max_request_bytes : Int32 = 8 * 1024 * 1024
+
+///|
+/// Read one newline-terminated request, or explain why it will not be read.
+async fn read_request_line(conn : @socket.Tcp) -> Result[String, String] {
+  let buf = StringBuilder()
+  let mut total = 0
+  while total <= max_request_bytes {
+    let chunk = match conn.read_some(max_len=4096) {
+      Some(chunk) => chunk
+      // A client that hangs up without a newline never named a request.
+      None => return Err("malformed request")
+    }
+    if chunk.length() == 0 {
+      return Err("malformed request")
+    }
+    // The chunk is UTF-8 and a newline is a single byte that cannot appear
+    // inside a multi-byte sequence, so splitting the text on it is safe.
+    let text = @utf8.decode(chunk)
+    match text.find("\n") {
+      Some(index) => {
+        // The separator is not part of the line.
+        buf.write_string(text.exact_view(start=0, end=index).to_owned())
+        return Ok(buf.to_string())
+      }
+      None => buf.write_string(text)
+    }
+    total = total + chunk.length()
+  }
+  Err("request too large: the limit is \{max_request_bytes} bytes")
+}
+
+///|
 /// Read one request line and answer it.
 async fn handle_connection(
   group : @async.TaskGroup[Unit],
@@ -632,18 +730,32 @@ async fn handle_connection(
   conn : @socket.Tcp,
 ) -> Unit {
   defer conn.close()
-  let line = conn.read_until("\n")
-  let text = match line {
-    None => return
-    Some(text) => text
+  // Given back when the connection actually ends, not when the task is created.
+  defer {
+    state.conns = state.conns - 1
+  }
+  let text = match read_request_line(conn) {
+    Err(message) =>
+      return conn.write(@pm3.encode_response(@pm3.Response::failure(message))) catch {
+        _ => ()
+      }
+    Ok(text) => text
   }
   let response = match @pm3.decode_request(text) {
     None => @pm3.Response::failure("malformed request")
     Some(request) =>
-      // A failing request must answer with an error, not fail this task:
-      // an uncaught raise here used to fail the daemon's whole task group.
-      dispatch(group, state, request) catch {
-        e => @pm3.Response::failure("internal error: \{e}")
+      // The token is checked before the command is looked at, so an
+      // unauthenticated client learns nothing about what this daemon can do.
+      if !@pm3.token_matches(state.token, request.token) {
+        @pm3.Response::failure(
+          "refused: the request carried no matching token; read \{@pm3.pm3_token_path()} or restart the daemon",
+        )
+      } else {
+        // A failing request must answer with an error, not fail this task:
+        // an uncaught raise here used to fail the daemon's whole task group.
+        dispatch(group, state, request) catch {
+          e => @pm3.Response::failure("internal error: \{e}")
+        }
       }
   }
   // The client may hang up before reading the answer; that is its business,
@@ -662,6 +774,26 @@ async fn accept_loop(
 ) -> Unit {
   while state.running {
     let (conn, _) = server.accept()
+    if state.conns >= max_connections {
+      // Refused before a task, a descriptor or a buffer is spent on it. The
+      // client that is real and merely unlucky reads a reason instead of
+      // hanging until it times out.
+      conn.write(
+        @pm3.encode_response(
+          @pm3.Response::failure(
+            "refused: the daemon is serving \{max_connections} connections already",
+          ),
+        ),
+      ) catch {
+        _ => ()
+      }
+      conn.close()
+      continue
+    }
+    // Counted here, not in the handler: a burst arrives faster than the
+    // runtime schedules tasks, so a counter that only moves once a handler
+    // starts let 200 connections through a cap of 128.
+    state.conns = state.conns + 1
     // One bad connection must not fail the group and take the daemon down.
     group.spawn_bg(allow_failure=true, () => {
       handle_connection(group, state, conn)
@@ -736,6 +868,22 @@ pub async fn run_daemon() -> Unit {
     let addr = @socket.Addr::parse("127.0.0.1:0") catch { _ => return }
     let server = @socket.TcpServer::TcpServer(addr, reuse_addr=true)
     state.port = server.addr.port()
+    // The state directory is the credential: the token inside it is `0600`
+    // and the directory is `0700`, so a local user who cannot read them cannot
+    // drive this daemon, even though they can reach `127.0.0.1`.
+    let token = match load_or_create_token() {
+      Some(token) => token
+      None => {
+        daemon_log(
+          "cannot establish \{@pm3.pm3_token_path()}: refusing to accept commands that cannot be authenticated",
+        )
+        return
+      }
+    }
+    @fs.chmod(@pm3.pm3_home(), 0o700) catch {
+      _ => ()
+    }
+    state.token = token
     write_text_file(@pm3.pm3_port_path(), state.port.to_string())
     write_text_file(@pm3.pm3_pid_path(), pm3_getpid().to_string())
     group.spawn_bg(() => {

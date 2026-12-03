@@ -205,6 +205,20 @@ pub fn pm3_pid_path() -> String {
 }
 
 ///|
+/// Path of the secret the daemon requires with every request.
+///
+/// The daemon listens on `127.0.0.1`, which any local user can reach: the
+/// port file was the only thing standing between them and a root daemon that
+/// spawns processes. That file is readable whenever `PM3_HOME` is — `/tmp`, a
+/// service home, a group-writable directory — so a measured unprivileged user
+/// (`nobody`) drove a root daemon and had it start a root process. A token the
+/// daemon writes `0600`, and checks on every request, leaves the permission on
+/// the state directory as the thing that grants control.
+pub fn pm3_token_path() -> String {
+  path_join(pm3_home(), "daemon.token")
+}
+
+///|
 /// Path of the lock a client takes before it spawns a daemon.
 ///
 /// Two clients that start at the same moment both see no `daemon.port` and

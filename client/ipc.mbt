@@ -15,6 +15,24 @@ async fn read_port_file() -> Int32? {
 }
 
 ///|
+/// The secret the daemon published, if this user can read it.
+///
+/// Failing to read it is not "there is no daemon": the file lives next to the
+/// port file, so a state directory this user cannot read is a state directory
+/// whose daemon this user is not allowed to drive. The caller says so instead
+/// of spawning a second daemon that would fail the same way.
+async fn read_token() -> String? {
+  let text = @fs.read_file(@pm3.pm3_token_path()).text() catch {
+    _ => return None
+  }
+  let token = text.trim().to_owned()
+  if token.length() == 0 {
+    return None
+  }
+  Some(token)
+}
+
+///|
 /// One best-effort request/response round trip. Returns `None` when the
 /// daemon is unreachable.
 async fn try_call(request : @pm3.Request) -> @pm3.Response? {
@@ -25,6 +43,13 @@ async fn try_call(request : @pm3.Request) -> @pm3.Response? {
   let addr = @socket.Addr::parse("127.0.0.1:\{port}") catch { _ => return None }
   let conn = @socket.Tcp::connect(addr) catch { _ => return None }
   defer conn.close()
+  // Every request carries the token, including `ping`: a daemon that answered
+  // without one would still tell an unprivileged local user whether a root
+  // daemon is running and on which port.
+  match read_token() {
+    Some(token) => request.token = token
+    None => ()
+  }
   let sent = try {
     conn.write(@pm3.encode_request(request))
     true
@@ -81,8 +106,12 @@ async fn take_start_lock(path? : String) -> Bool {
     return false
   }
   // Replacing a stale lock is itself a race, so it goes through the same
-  // atomic create: whoever recreates it first owns the spawn.
-  @fs.remove(path, allow_missing=true)
+  // atomic create: whoever recreates it first owns the spawn. The remove can
+  // fail for a reason `allow_missing` does not cover — a state directory this
+  // user cannot write — and that is the caller's answer, not an exception.
+  @fs.remove(path, allow_missing=true) catch {
+    _ => ()
+  }
   write_lock()
 }
 
@@ -154,6 +183,16 @@ pub async fn start_daemon() -> Unit {
   // `daemon.port` spawn two daemons, and the loser becomes an orphan nothing
   // can list or stop.
   if !take_start_lock() {
+    // No lock file after a failed create means the create is what failed, and
+    // the reason is almost always ownership: this home and the daemon in it
+    // belong to another user. Waiting ten seconds for a port that will never
+    // appear only hides that.
+    if !(@fs.exists(@pm3.pm3_start_lock_path()) catch { _ => false }) {
+      print_error(
+        "pm3: \{@pm3.pm3_home()} is not writable by this user; the daemon there belongs to someone else",
+      )
+      return
+    }
     for _ in 0..<100 {
       @async.sleep(100)
       if read_port_file() is Some(_) {

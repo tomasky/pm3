@@ -86,6 +86,12 @@ jobs:
       - name: Doctor cleans up an orphan and its processes
         run: ./scripts/test-doctor-orphan.sh
 
+      # The daemon is reachable from any local process and holds every
+      # supervised app: a connection it cannot bound is a connection that can
+      # take the whole machine's supervision down with an OOM kill.
+      - name: A flood of connections cannot take the daemon down
+        run: ./scripts/test-connection-flood.sh
+
   shellcheck:
     name: lint install.sh
     runs-on: ubuntu-latest

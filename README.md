@@ -736,6 +736,35 @@ The launcher and installer add their own variables (`PM3_BINARY`,
 `PM3_CACHE_DIR`, `PM3_VERSION`, `PM3_DOWNLOAD_BASE`, `PM3_REPO`, …); they are
 documented in [`npmjs/README.md`](npmjs/README.md).
 
+## Who may drive the daemon
+
+The daemon listens on `127.0.0.1`, which any local process can reach, and it
+spawns its apps with its own privileges — usually root. The credential is
+therefore the state directory, not the port:
+
+- the daemon writes `daemon.token` (32 bytes, hex) `0600`, adopting the one
+  already there, because the token belongs to the directory and not to one
+  daemon process;
+- the state directory is set to `0700` at startup, so other users cannot read
+  the port file in the first place;
+- every request carries the token, and the daemon compares it whole, before it
+  looks at the command.
+
+Before this, `pm3` only relied on `daemon.port` being unreadable. It is not,
+whenever `PM3_HOME` is world-readable or shared — `/tmp`, a service home, a
+group-writable directory — and a measured unprivileged user (`nobody`) drove a
+root daemon and had it start a root process. Two things are left open on
+purpose: a user who can write the state directory can also replace the token
+(that is the same authority), and a client that is pointed at a hostile port
+file sends its token to whoever is listening — which needs write access to the
+state directory too.
+
+A request line is capped at 8 MiB and a daemon serves at most 128 connections
+at once, counted where the connection is accepted rather than where its handler
+starts. Without the caps, a local process that opened sockets and never sent a
+newline grew the daemon's buffer until the OOM killer took it — and with it
+every supervised app.
+
 ## Limitations
 
 - Native (`--target native`) only: it needs POSIX process, signal and file

@@ -129,6 +129,8 @@ pub fn green_bold(String) -> String
 
 pub fn has_apps(@json.Json) -> Bool
 
+pub fn hex_encode(Bytes) -> String
+
 pub fn interpreter_for_extension(String) -> String?
 
 pub fn is_app_config_file(String) -> Bool
@@ -207,6 +209,8 @@ pub fn pm3_start_lock_path() -> String
 
 pub fn pm3_state_dir() -> String
 
+pub fn pm3_token_path() -> String
+
 pub let pm3_version : String
 
 pub fn read_config_file(String) -> Result[@json.Json, String]
@@ -267,6 +271,8 @@ pub fn style_red(String) -> String
 
 pub fn style_yellow(String) -> String
 
+pub fn token_matches(String, String) -> Bool
+
 pub fn truncate_text(String, Int32) -> String
 
 pub fn type_strip_support(String) -> TsSupport
@@ -276,6 +282,8 @@ pub fn visible_width(String) -> Int32
 pub fn weekday_from_days(Int32) -> Int32
 
 pub fn with_app_defaults(@json.Json) -> @json.Json
+
+pub fn with_request_defaults(@json.Json) -> @json.Json
 
 pub fn write_default_config(ConfigFormat, Bool) -> Result[String, String]
 
@@ -404,6 +412,7 @@ pub(all) struct Request {
   args : Array[String]
   opts : Map[String, String]
   flags : Map[String, Bool]
+  mut token : String
 }
 pub fn Request::equal(Self, Self) -> Bool
 pub fn Request::from_json(@json.Json, @json.DecodeContext) -> Self raise @json.JsonDecodeError
