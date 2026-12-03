@@ -223,6 +223,30 @@ pub async fn start_daemon() -> Unit {
   if daemon_already_running() {
     return
   }
+  // A daemon that exists but has not published `daemon.port` yet is invisible to
+  // `daemon_already_running`, which only ever asks the socket — and a daemon
+  // loading its dump has no socket to answer on. Measured before this, ten starts
+  // in ten: a command run in that window spawned a second daemon for a home that
+  // already had one, and the newcomer was an orphan nothing could list or stop.
+  //
+  // `find_daemons` reads /proc and asks the *process*, which is the one source
+  // that does not go quiet while a daemon is coming up. Waiting is the answer, not
+  // spawning: the daemon that is already there is the one holding the home, and a
+  // second one cannot help even if the first never answers.
+  if @daemon.find_daemons(@pm3.pm3_home()).length() > 0 {
+    for _ in 0..<100 {
+      @async.sleep(100)
+      if read_port_file() is Some(_) {
+        // The same settling pause as above: published is not yet accepting.
+        @async.sleep(150)
+        return
+      }
+    }
+    print_error(
+      "pm3: a daemon for \{@pm3.pm3_home()} is running but never published \{@pm3.pm3_port_path()}; not starting a second one — run `pm3 doctor`",
+    )
+    return
+  }
   let out = @process.redirect_to_file(
     log,
     append=true,

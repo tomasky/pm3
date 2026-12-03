@@ -798,6 +798,26 @@ pid is empty-file time, and an empty lock is judged by the age of the file — t
 age is a fact about the lock, while a retry count is a guess about how long
 another process needs to perform one write.
 
+The lock is not the whole defence, which took a batch run to show. The daemon
+renames itself for `ps` before it publishes `daemon.port` — a title has to be set
+before anything can look for the process — and for that stretch
+`daemon_already_running` answers "no daemon", because it asks the socket and
+nothing else. A client running in that window spawned a second daemon for a home
+that already had one, measured ten starts in ten:
+
+    run  1: daemons=2   …   run 10: daemons=2
+
+Neither daemon is harmless about it: both hold the home, the loser never publishes
+a port, and nothing can list or stop it. It is the orphan `pm3 doctor --fix` exists
+to clean up, created by the supervisor itself — and it surfaced as
+`test-doctor-orphan.sh` finding three daemons where it had started two.
+
+The answer is `find_daemons`: under the start lock, a daemon *process* for this
+home means wait for its port, not spawn a second one, because reading `/proc` asks
+the process and does not go quiet while a daemon loads its dump. A daemon that
+never publishes is reported rather than raced — spawning cannot help if the first
+one is wedged, and it is what makes the orphan.
+
 ## Environment variables
 
 | Variable | Meaning |

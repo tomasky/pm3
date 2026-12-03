@@ -37,6 +37,11 @@ require_pm3
 fail() {
   echo "FAIL: $*" >&2
   ls -l "$PM3_HOME/logs" >&2 || true
+  # The daemon's own log, because "g1 is not online" has at least three causes
+  # (never launched, launched and exited, launched and not yet noticed) and the
+  # next person should not have to re-run this suite to learn which one it was.
+  echo "--- pm3.log tail ---" >&2
+  tail -12 "$PM3_HOME/pm3.log" >&2 || true
   exit 1
 }
 
@@ -116,7 +121,13 @@ if [ -n "$(newest_by_mtime "$PM3_HOME/logs" '*.log.gz')" ]; then
 fi
 tmp=$(newest_by_mtime "$PM3_HOME/logs" '*.gz.tmp')
 [ -n "$tmp" ] || fail "the temp name vanished before the test could look at it"
-[ "$(stat -c %s "$tmp")" -gt 0 ] || fail "the temp name exists but is empty"
+# Deliberately no assertion on the temp's size. The first version asserted it was
+# non-empty and failed in a full run on a 0-byte temp: the poll had caught the file
+# at the instant `open` created it, before the encoder wrote anything, which is a
+# legal moment — the bytes were not there yet because they had not been written
+# yet. The property is that the *archive's* name is absent while the stream is in
+# flight, and that is asserted above; requiring the temp to have grown would only
+# assert that the test looked late enough.
 
 # A hard kill mid-stream leaves the temp behind — that is the case the next boot
 # has to clean, and it is why this half of the test needs a real SIGKILL.
