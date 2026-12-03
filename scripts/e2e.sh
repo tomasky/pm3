@@ -79,11 +79,16 @@ for suite in "${suites[@]}"; do
   if "./scripts/$suite.sh" "$PM3" >"$log" 2>&1; then
     printf 'ok   %6d ms\n' $(($(date +%s%3N) - suite_started))
     passed+=("$suite")
+    rm -f "$log"
   else
     printf 'FAIL %6d ms\n' $(($(date +%s%3N) - suite_started))
     failed+=("$suite")
+    # Printed here, not thrown away: the log is the only thing that says which
+    # assertion failed, and a runner that discards it on failure leaves the next
+    # person re-running the suite by hand to find out what it already knew.
+    sed 's/^/    /' "$log" >&2
+    rm -f "$log"
   fi
-  rm -f "$log"
 done
 
 elapsed=$(($(date +%s) - started))

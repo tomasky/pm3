@@ -65,6 +65,39 @@ pub fn DaemonState::new(
 }
 
 ///|
+/// Write `text` so that a reader sees either the old file or the new one.
+///
+/// `@fs.write_file` opens with `O_TRUNC` and then writes, so between those two
+/// steps the file is empty. For `daemon.port` that empty file is not a partial
+/// answer — it is the answer "no daemon", and a client that reads it in that
+/// window spawns a second daemon (measured: `test-doctor-orphan.sh` found three
+/// daemons where it had started two, roughly one run in fifteen). The write goes
+/// to `<path>.tmp` and is renamed over, which is atomic within a directory, so a
+/// reader only ever sees a whole file. `permission` is applied to the temporary
+/// file before the rename, so the final name is never briefly world-readable.
+pub async fn write_file_atomic(
+  path : String,
+  text : String,
+  permission~ : Int32 = 0o644,
+) -> Unit {
+  let temp = path + ".tmp"
+  let written = try {
+    @fs.write_file(temp, text, create_mode=@fs.CreateOrTruncate, permission~)
+    @fs.rename(temp, path, replace=true)
+    true
+  } catch {
+    _ => false
+  }
+  if !written {
+    // The temporary file is ours and useless now; leaving it behind would make
+    // the next run's `rename` look like it had lost a race it never entered.
+    @fs.remove(temp, allow_missing=true) catch {
+      _ => ()
+    }
+  }
+}
+
+///|
 /// Look up a managed app by its pm_id.
 pub fn DaemonState::get(self : DaemonState, id : Int32) -> Managed? {
   self.apps.get(id)

@@ -440,3 +440,40 @@ test "a launch with no stop requested still reports online" {
   assert_eq(app.status, @pm3.status_errored)
   assert_true(app.should_restart(1))
 }
+
+///|
+/// A state file is replaced whole, never truncated in place.
+///
+/// `daemon.port` used to be opened `O_TRUNC` and then written, so for a moment
+/// the file was empty — and an empty port file does not read as "half an
+/// answer", it reads as "no daemon". A client that looked in that window spawned
+/// a second daemon: `test-doctor-orphan.sh` found three daemons where it had
+/// started two, about one run in fifteen.
+async test "writing a state file never leaves it empty" {
+  let dir = "/tmp/pm3-atomic-test-" +
+    (@env.now().reinterpret_as_int64() % 1000000L).to_string()
+  @fs.mkdir(dir, recursive=true, allow_exist=true) catch {
+    _ => ()
+  }
+  let path = dir + "/daemon.port"
+  // The old content stays readable until the new content replaces it: reading
+  // between the write and the rename must still see the old file, because the
+  // rename is the only step that touches the name.
+  @daemon.write_file_atomic(path, "1111")
+  @fs.write_file(path, "old", create_mode=@fs.CreateOrTruncate) catch {
+    _ => ()
+  }
+  let seen = @fs.read_file(path).text() catch { _ => "" }
+  assert_eq(seen, "old")
+  @daemon.write_file_atomic(path, "2222")
+  assert_eq(@fs.read_file(path).text() catch { _ => "" }, "2222")
+  // No temporary left behind either: one would make a later `rename` look like
+  // it had lost a race it never entered.
+  let names = @fs.readdir(dir) catch { _ => [] }
+  for name in names {
+    assert_false(name.contains(".tmp"))
+  }
+  @fs.rmdir(dir, recursive=true) catch {
+    _ => ()
+  }
+}

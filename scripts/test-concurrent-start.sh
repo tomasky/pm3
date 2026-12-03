@@ -18,23 +18,14 @@ cd "$(dirname "$0")/.."
 PM3=${1:-_build/native/release/build/cmd/pm3/pm3.exe}
 CLIENTS=${PM3_TEST_CLIENTS:-8}
 
-if [ ! -x "$PM3" ]; then
-  echo "not executable: $PM3" >&2
-  echo "build it first: moon build --target native --release" >&2
-  exit 1
-fi
-
 work=$(mktemp -d)
 export PM3_HOME="$work/home"
 trap 'pkill -f "God Daemon ($PM3_HOME)" 2>/dev/null || true; rm -rf "$work"' EXIT
 
-daemon_count() {
-  # The daemon rewrites its argv into `PM3 vX.Y.Z: God Daemon (<home>)`, so the
-  # home directory is what identifies the daemons belonging to this test.
-  # `pgrep` rather than `ps | grep`: the grep process carries the pattern in
-  # its own argv and would count itself, making a single daemon look like two.
-  pgrep -f -c "God Daemon \($PM3_HOME\)" || true
-}
+# shellcheck source=scripts/lib.sh
+. "$(dirname "$0")/lib.sh"
+
+require_pm3
 
 fail() {
   echo "FAIL: $*" >&2
@@ -51,13 +42,10 @@ done
 wait
 
 # A daemon that is still publishing its port is not yet visible to `ps` with a
-# test home, and one that lost the race exits on its own, so let things settle.
-for _ in $(seq 50); do
-  running=$(daemon_count)
-  [ "$running" -ge 1 ] && break
-  sleep 0.1
-done
-sleep 1
+# test home, and one that lost the race exits on its own, so wait for the count
+# to be exactly one rather than for a fixed while: `sleep 1` here was a guess
+# that a loaded runner can miss in either direction.
+wait_for_daemons 1 || true
 
 running=$(daemon_count)
 [ "$running" -eq 1 ] || fail "expected 1 daemon, found $running"
@@ -82,10 +70,7 @@ echo "$out" | grep -q "reachable through daemon.port" ||
 [ ! -e "$PM3_HOME/.pm3-doctor-probe" ] || fail "pm3 doctor left its probe file behind"
 
 "$PM3" kill >/dev/null 2>&1 || true
-for _ in $(seq 50); do
-  [ "$(daemon_count)" -eq 0 ] && break
-  sleep 0.1
-done
+wait_for_no_daemon || true
 
 leftover=$(daemon_count)
 [ "$leftover" -eq 0 ] || fail "pm3 kill left $leftover daemon(s) running"

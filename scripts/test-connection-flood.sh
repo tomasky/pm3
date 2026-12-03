@@ -22,18 +22,16 @@ cd "$(dirname "$0")/.."
 PM3=${1:-_build/native/release/build/cmd/pm3/pm3.exe}
 FLOOD=${PM3_TEST_FLOOD:-200}
 
-if [ ! -x "$PM3" ]; then
-  echo "not executable: $PM3" >&2
-  echo "build it first: moon build --target native --release" >&2
-  exit 1
-fi
-
 work=$(mktemp -d)
 export PM3_HOME="$work/home"
 app="$work/app-$$.sh"
-printf '#!/bin/sh\nwhile :; do sleep 1; done\n' >"$app"
-chmod +x "$app"
 trap 'pkill -f "God Daemon ($PM3_HOME)" 2>/dev/null || true; rm -rf "$work"' EXIT
+
+# shellcheck source=scripts/lib.sh
+. "$(dirname "$0")/lib.sh"
+
+require_pm3
+write_sleep_app "$app"
 
 fail() {
   echo "FAIL: $*" >&2
@@ -44,7 +42,7 @@ fail() {
 echo "flooding $PM3_HOME with $FLOOD idle connections"
 
 "$PM3" start "$app" --name s1 >/dev/null 2>&1 || fail "could not start s1"
-sleep 2
+wait_for_status s1 online || fail "s1 did not come online"
 
 port=$(cat "$PM3_HOME/daemon.port")
 counts=$(python3 - "$port" "$FLOOD" <<'PY'

@@ -98,7 +98,10 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq shellcheck
-          shellcheck install.sh scripts/*.sh
+          # `-x`: the suites source `scripts/lib.sh`, and without it every
+          # `source` is SC1091 and the job fails on the shared helpers rather
+          # than on anything the suites do.
+          shellcheck -x install.sh scripts/*.sh
           # The end-to-end suites shell out to this; a syntax error in it would
           # only show up in the step that measures the token, not here.
           python3 -m py_compile scripts/token_probe.py

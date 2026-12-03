@@ -22,19 +22,17 @@ cd "$(dirname "$0")/.."
 
 PM3=${1:-_build/native/release/build/cmd/pm3/pm3.exe}
 
-if [ ! -x "$PM3" ]; then
-  echo "not executable: $PM3" >&2
-  echo "build it first: moon build --target native --release" >&2
-  exit 1
-fi
-
 work=$(mktemp -d)
 export PM3_HOME="$work/home"
 app="$work/app-$$.sh"
-printf '#!/bin/sh\nwhile :; do sleep 1; done\n' >"$app"
-chmod +x "$app"
 secret="pm3-test-secret-$$"
 trap 'pkill -f "God Daemon ($PM3_HOME)" 2>/dev/null || true; rm -rf "$work"' EXIT
+
+# shellcheck source=scripts/lib.sh
+. "$(dirname "$0")/lib.sh"
+
+require_pm3
+write_sleep_app "$app"
 
 fail() {
   echo "FAIL: $*" >&2
@@ -51,7 +49,7 @@ echo "state permissions in $PM3_HOME"
 
 "$PM3" start "$app" --name s1 --env "DB_PASSWORD=$secret" >/dev/null 2>&1 ||
   fail "could not start s1"
-sleep 2
+wait_for_status s1 online || fail "s1 did not come online"
 
 [ "$(mode_of "$PM3_HOME")" = "700" ] ||
   fail "state directory is $(mode_of "$PM3_HOME"), expected 700"
@@ -93,14 +91,9 @@ fi
   fail "dump.json went back to $(mode_of "$PM3_HOME/dump.json") after a save"
 
 "$PM3" kill >/dev/null 2>&1 || true
-sleep 1
+wait_for_no_daemon || fail "pm3 kill left a daemon behind before the resurrect"
 "$PM3" resurrect >/dev/null 2>&1 || fail "could not resurrect from a 0600 dump"
-for _ in $(seq 50); do
-  "$PM3" list 2>/dev/null | grep -q ' s1 .*online' && break
-  sleep 0.1
-done
-"$PM3" list 2>/dev/null | grep -q ' s1 .*online' ||
-  fail "s1 is not online after a resurrect from a 0600 dump"
+wait_for_status s1 online || fail "s1 is not online after a resurrect from a 0600 dump"
 # The env came back too, not just the name.
 grep -q "$secret" "$PM3_HOME/dump.json" || fail "resurrect lost the app env"
 
@@ -110,10 +103,7 @@ grep -q "$secret" "$PM3_HOME/dump.json" || fail "resurrect lost the app env"
 # finding `daemon.token` in a backup is a command the operator already runs.
 before=$(cat "$PM3_HOME/daemon.token")
 "$PM3" update >/dev/null 2>&1 || fail "pm3 update failed"
-for _ in $(seq 100); do
-  "$PM3" list 2>/dev/null | grep -q ' s1 .*online' && break
-  sleep 0.1
-done
+wait_for_status s1 online || fail "s1 is not online after pm3 update"
 after=$(cat "$PM3_HOME/daemon.token")
 [ "$before" != "$after" ] || fail "pm3 update kept the old token"
 [ "$(mode_of "$PM3_HOME/daemon.token")" = "600" ] ||
@@ -129,6 +119,18 @@ status=$("$PM3" list 2>/dev/null | grep ' s1 ' | grep -oE 'online|stopped|stoppi
 [ "$status" = "online" ] || fail "s1 is '$status' after the token rotation"
 "$PM3" doctor >/dev/null 2>&1 || fail "doctor reports a problem after the rotation"
 [ ! -e "$PM3_HOME/.pm3-doctor-probe" ] || fail "doctor left its probe file behind"
+
+# `daemon.port`, `daemon.pid` and `daemon.token` are written to `<name>.tmp` and
+# renamed over, so a reader never sees an empty file that reads as "no daemon".
+# A temporary that survives is a rename that never happened.
+for leftover in "$PM3_HOME"/*.tmp; do
+  # `[ -e ] && fail` reads as a guard and is not one under `set -e`: the list's
+  # status when the file is absent is 1, and an `&&` list at the end of a loop
+  # body is a failure like any other. The `if` cannot be read the wrong way.
+  if [ -e "$leftover" ]; then
+    fail "an atomic write left $(basename "$leftover") behind"
+  fi
+done
 "$PM3" kill >/dev/null 2>&1 || true
 
 echo "OK: state dir 700, token 600 and unlogged, dump 600, update kills the old token"

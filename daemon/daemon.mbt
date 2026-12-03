@@ -2,14 +2,6 @@
 /// The pm3 daemon: socket bootstrap, request dispatch and shutdown.
 
 ///|
-/// Write a small text file, creating parent directories as needed.
-async fn write_text_file(path : String, text : String) -> Unit {
-  @fs.write_file(path, text, create_mode=@fs.CreateOrTruncate) catch {
-    _ => ()
-  }
-}
-
-///|
 /// Ensure the pm3 home and log directories exist.
 async fn ensure_dirs() -> Unit {
   @fs.mkdir(@pm3.pm3_state_dir(), recursive=true, allow_exist=true) catch {
@@ -884,8 +876,11 @@ pub async fn run_daemon() -> Unit {
       _ => ()
     }
     state.token = token
-    write_text_file(@pm3.pm3_port_path(), state.port.to_string())
-    write_text_file(@pm3.pm3_pid_path(), pm3_getpid().to_string())
+    // Atomic: `O_TRUNC` then write leaves an empty file between the two steps,
+    // and an empty `daemon.port` reads as "no daemon" — a client that looks then
+    // spawns a second one. See `write_file_atomic`.
+    write_file_atomic(@pm3.pm3_port_path(), state.port.to_string())
+    write_file_atomic(@pm3.pm3_pid_path(), pm3_getpid().to_string())
     group.spawn_bg(() => {
       worker_loop(state, "log rotation", () => run_logrotate_loop(state))
     })

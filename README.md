@@ -115,6 +115,12 @@ assertion can see: two clients racing to start a daemon, `doctor --fix` ending
 the orphan's processes, a flood of connections against the daemon's memory cap,
 and the state directory handing the token only to its owner.
 
+They share `scripts/lib.sh`. Its `wait_until` is what keeps them honest: a fixed
+`sleep 1` after an action is wrong in both directions at once — too slow on an
+idle machine, a flake on a loaded one. Polling the condition at 50 ms also covers
+the case a `sleep` cannot express: `daemon_count` is 2 before the second daemon
+has published `daemon.port`, so "started" and "serving" are two different waits.
+
 `scripts/build-linux-static.sh` produces a fully static binary with musl, which
 is what the release workflow publishes. A glibc build records the build
 machine's symbol versions, so a binary built on a new runner refuses to start
