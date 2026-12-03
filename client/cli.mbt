@@ -1415,6 +1415,18 @@ async fn cmd_update() -> Unit {
     return
   }
   wait_for_daemon_exit()
+  // The token dies with the daemon that held it, so this is the one place a
+  // leaked secret can be invalidated — and folding it into `update` means the
+  // sequence after finding `daemon.token` in a backup is a command the operator
+  // already runs, not a new subcommand to remember. It runs after the exit
+  // above: deleting the file while a daemon was still up would leave every
+  // client unable to authenticate until the restart.
+  let rotated = try {
+    @fs.remove(@pm3.pm3_token_path(), allow_missing=true)
+    Ok(())
+  } catch {
+    e => Err(e.to_string())
+  }
   start_daemon()
   let restored = call(@pm3.Request::new("resurrect"))
   if !restored.ok {
@@ -1423,6 +1435,16 @@ async fn cmd_update() -> Unit {
   }
   print_line(restored.msg)
   print_line(@pm3.blue_bold(">>>>>>>>>> pm3 updated"))
+  // Reported here, not in place: aborting at the remove would leave every app
+  // stopped, because the daemon is already down and `resurrect` has not run.
+  // The exit status still says the update did not do everything it promised.
+  match rotated {
+    Ok(_) => ()
+    Err(message) =>
+      print_error(
+        "pm3: updated, but could not rotate \{@pm3.pm3_token_path()}: \{message}",
+      )
+  }
   cmd_list([])
 }
 

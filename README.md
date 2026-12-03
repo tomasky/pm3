@@ -759,11 +759,25 @@ purpose: a user who can write the state directory can also replace the token
 file sends its token to whoever is listening — which needs write access to the
 state directory too.
 
+`dump.json` is written `0600` for the same reason: it carries each app's `env`
+verbatim, so the file the daemon uses to remember its process list is also a
+file of the database passwords those apps were started with. It was `0644`
+before. Inside a `0700` directory that changes nothing — it is the copy that
+leaves the directory (`tar`, a backup, an image layer) whose mode survives that
+has to be right.
+
 A request line is capped at 8 MiB and a daemon serves at most 128 connections
 at once, counted where the connection is accepted rather than where its handler
 starts. Without the caps, a local process that opened sockets and never sent a
 newline grew the daemon's buffer until the OOM killer took it — and with it
 every supervised app.
+
+The token is rotated by `pm3 update`, which already restarts the daemon: the
+old token dies with the process that held it, and the new daemon writes a fresh
+one after the old has exited. That is deliberately not a separate subcommand —
+the sequence after finding `daemon.token` in a backup is a command the operator
+already runs. The update still finishes if the rotation fails, because the apps
+are down at that point; it exits non-zero and says so instead.
 
 ## Limitations
 

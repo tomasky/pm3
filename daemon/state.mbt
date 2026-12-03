@@ -221,7 +221,18 @@ pub async fn DaemonState::save(self : DaemonState) -> Unit {
     apps.push(managed.app)
   }
   let text = @json.to_json(apps).stringify()
-  @fs.write_file(@pm3.pm3_dump_path(), text, create_mode=@fs.CreateOrTruncate) catch {
+  // `0600`: the dump carries each app's `env` verbatim, so the file the daemon
+  // uses to remember its process list is also a file of the database passwords
+  // those apps were started with. Inside a `0700` state directory that changes
+  // nothing, which is the point — it is the copy that leaves the directory
+  // (`tar`, a backup, an image layer) whose mode survives that has to be right.
+  // Measured before this: `dump.json` was `0644` with `DB_PASSWORD` in it.
+  @fs.write_file(
+    @pm3.pm3_dump_path(),
+    text,
+    create_mode=@fs.CreateOrTruncate,
+    permission=0o600,
+  ) catch {
     e =>
       daemon_log(
         "cannot write \{@pm3.pm3_dump_path()}: \{e}; the saved process list is now stale",

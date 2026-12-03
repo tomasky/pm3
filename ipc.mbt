@@ -173,13 +173,15 @@ pub fn token_matches(expected : String, given : String) -> Bool {
   if expected.length() == 0 || given.length() == 0 {
     return false
   }
-  let n = if expected.length() > given.length() {
-    expected.length()
-  } else {
-    given.length()
+  // Length is public — the token is always 64 hex characters — so refusing a
+  // different length up front leaks nothing. Reading on would turn the request
+  // line's 8 MiB cap into an 8 MiB compare per connection, which is CPU a local
+  // process gets to spend for the price of one write.
+  if expected.length() != given.length() {
+    return false
   }
-  let mut diff = expected.length() ^ given.length()
-  for i in 0..<n {
+  let mut diff = 0
+  for i in 0..<expected.length() {
     let a = match expected.get_char(i) {
       Some(c) => c.to_int()
       None => 0
@@ -188,6 +190,7 @@ pub fn token_matches(expected : String, given : String) -> Bool {
       Some(c) => c.to_int()
       None => 0
     }
+    // No early return: where the strings differ must not show in the time.
     diff = diff | (a ^ b)
   }
   diff == 0

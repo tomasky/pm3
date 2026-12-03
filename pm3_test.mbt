@@ -891,6 +891,10 @@ test "a token is compared whole, and never matches empty" {
   // A daemon with no token must refuse, not accept everything.
   assert_false(@pm3.token_matches("", ""))
   assert_false(@pm3.token_matches("", "whatever"))
+  // A longer `given` is refused by the length check, not walked byte by byte:
+  // the request line is capped at 8 MiB, and comparing all of it per connection
+  // is CPU a local process would get to spend for the price of one write.
+  assert_false(@pm3.token_matches("abc123", "abc123" + "x".repeat(4096)))
 }
 
 ///|

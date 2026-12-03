@@ -92,6 +92,12 @@ jobs:
       - name: A flood of connections cannot take the daemon down
         run: ./scripts/test-connection-flood.sh
 
+      # The state directory is the credential, and `dump.json` carries each
+      # app's env verbatim: the file mode has to survive a copy out of the
+      # directory, which is the case no in-process assertion can see.
+      - name: The state directory hands out the token only to its owner
+        run: ./scripts/test-state-permissions.sh
+
   shellcheck:
     name: lint install.sh
     runs-on: ubuntu-latest
