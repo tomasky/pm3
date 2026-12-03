@@ -755,9 +755,10 @@ verbatim. Measured before this rule: `dump.json` `0644` with `DB_PASSWORD` in it
 `logs/*.log` `0644`, `logs/` `0755`, `pm3.log` `0644`.
 
 Each file has a different job, so each one is written a different way. They are
-listed together because the write rules are not interchangeable: two of the bugs
-in this history came from copying the mechanism of a neighbouring file without
-the reason for it.
+listed together — and in `daemon/statefs.mbt`, next to the code that writes them
+— because the write rules are not interchangeable: two of the bugs in this
+history came from copying the mechanism of a neighbouring file without the reason
+for it.
 
 | File | Written | Why that rule |
 | --- | --- | --- |

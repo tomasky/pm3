@@ -2,30 +2,6 @@
 /// The pm3 daemon: socket bootstrap, request dispatch and shutdown.
 
 ///|
-/// Ensure the pm3 home and log directories exist.
-async fn ensure_dirs() -> Unit {
-  // `0700` from the first syscall, not fixed afterwards: a directory that is
-  // briefly `0755` is a directory another user can list, and a copy taken in
-  // that window keeps the mode. See the table at the top of `state.mbt`.
-  @fs.mkdir(
-    @pm3.pm3_state_dir(),
-    recursive=true,
-    allow_exist=true,
-    permission=0o700,
-  ) catch {
-    _ => ()
-  }
-  @fs.mkdir(
-    @pm3.pm3_log_dir(),
-    recursive=true,
-    allow_exist=true,
-    permission=0o700,
-  ) catch {
-    _ => ()
-  }
-}
-
-///|
 /// Derive a default app name from a script path.
 fn derive_app_name(script : String) -> String {
   let base = @pm3.path_basename(script)
