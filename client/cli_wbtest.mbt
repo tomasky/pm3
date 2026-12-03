@@ -182,12 +182,12 @@ async test "lock_is_stale reads the pid in the lock file" {
   @fs.write_file(path, "999999", create_mode=@fs.CreateOrTruncate) catch {
     _ => abort("cannot write lock")
   }
-  assert_true(lock_is_stale(path))
+  assert_true(lock_is_stale(path, 5000L))
   // Something that is not a pid at all is equally stale.
   @fs.write_file(path, "not-a-pid", create_mode=@fs.CreateOrTruncate) catch {
     _ => abort("cannot write lock")
   }
-  assert_true(lock_is_stale(path))
+  assert_true(lock_is_stale(path, 5000L))
   // Our own pid is alive, so the lock is held by a running client.
   @fs.write_file(
     path,
@@ -196,10 +196,10 @@ async test "lock_is_stale reads the pid in the lock file" {
   ) catch {
     _ => abort("cannot write lock")
   }
-  assert_false(lock_is_stale(path))
+  assert_false(lock_is_stale(path, 5000L))
   // A missing lock is stale, which is how the very first client sees it.
   @fs.remove(path, allow_missing=true)
-  assert_true(lock_is_stale(path))
+  assert_true(lock_is_stale(path, 5000L))
   @fs.rmdir(dir) catch {
     _ => ()
   }
@@ -323,7 +323,7 @@ async test "a lock that is never filled is stolen" {
   @fs.write_file(path, "not-a-pid", create_mode=@fs.CreateOrTruncate) catch {
     _ => abort("cannot write lock")
   }
-  assert_true(lock_is_stale(path))
+  assert_true(lock_is_stale(path, 5000L))
   assert_true(take_start_lock(path~))
   @fs.remove(path, allow_missing=true)
   @fs.rmdir(dir) catch {
@@ -352,4 +352,58 @@ async test "a lone daemon is the survivor even without a pid file" {
   assert_eq(none_running, None)
   let empty = reachable_daemon([], None)
   assert_eq(empty, None)
+}
+
+///|
+/// An empty lock is judged by its age, not by how many times we looked.
+///
+/// The gap between `CreateNew` and the write that follows is empty-file time.
+/// Deciding it with a retry count is a guess about how long another process
+/// needs to perform one write, and a process that is stopped, cgroup-throttled
+/// or merely descheduled for longer than the guess lets its live lock be stolen
+/// — and two daemons start, which is the thing this lock exists to prevent. The
+/// file's mtime is set when it is created, so the age is a fact about the lock
+/// rather than a guess about the writer.
+async test "an empty lock is judged by its age" {
+  let dir = "/tmp/pm3-lock-age"
+  @fs.mkdir(dir, recursive=true, allow_exist=true) catch {
+    _ => ()
+  }
+  let path = dir + "/daemon.lock"
+  @fs.write_file(path, "", create_mode=@fs.CreateOrTruncate) catch {
+    _ => abort("cannot write lock")
+  }
+  // Older than the grace: stale at once. The elapsed time is what proves age was
+  // consulted — a retry count would have burned its whole window first.
+  @async.sleep(300)
+  let started = @async.now()
+  assert_true(lock_is_stale(path, 200L))
+  assert_true(@async.now() - started < 200L)
+  // Younger than the grace, same file: not stale, once a live pid shows up.
+  @fs.remove(path, allow_missing=true) catch {
+    _ => ()
+  }
+  @fs.write_file(path, "", create_mode=@fs.CreateOrTruncate) catch {
+    _ => abort("cannot write lock")
+  }
+  let started2 = @async.now()
+  @async.with_task_group() <| group => {
+    group.spawn_bg() <| () => {
+      @async.sleep(100)
+      @fs.write_file(
+        path,
+        @daemon.pm3_getpid().to_string(),
+        create_mode=@fs.CreateOrTruncate,
+      ) catch {
+        _ => ()
+      }
+    }
+    assert_false(lock_is_stale(path, 5000L))
+  }
+  // It waited for the write rather than declaring the lock dead.
+  assert_true(@async.now() - started2 >= 100L)
+  @fs.remove(path, allow_missing=true)
+  @fs.rmdir(dir) catch {
+    _ => ()
+  }
 }

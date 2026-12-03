@@ -82,7 +82,7 @@ async fn is_alive(pid : Int32) -> Bool {
 ///
 /// `path` exists so the tests can race over a scratch directory instead of the
 /// real state directory; callers use the default.
-async fn take_start_lock(path? : String) -> Bool {
+async fn take_start_lock(path? : String, grace_ms~ : Int64 = 5000L) -> Bool {
   let path = match path {
     Some(path) => path
     None => @pm3.pm3_start_lock_path()
@@ -102,7 +102,7 @@ async fn take_start_lock(path? : String) -> Bool {
   if write_lock() {
     return true
   }
-  if !lock_is_stale(path) {
+  if !lock_is_stale(path, grace_ms) {
     return false
   }
   // Replacing a stale lock is itself a race, so it goes through the same
@@ -128,17 +128,28 @@ async fn take_start_lock(path? : String) -> Bool {
 /// Unparseable content is therefore retried for a short window: a winner
 /// fills the file within microseconds, while a lock left by a client killed
 /// mid-spawn never becomes readable and is still stolen, after half a second.
-async fn lock_is_stale(path : String) -> Bool {
-  for attempt in 0..<10 {
+async fn lock_is_stale(path : String, grace_ms : Int64) -> Bool {
+  while true {
     let text = @fs.read_file(path).text() catch { _ => return true }
     match @pm3.parse_non_negative_int(text.trim()) {
       Some(pid) => return !is_alive(pid)
-      None =>
-        // Empty or garbage. An empty file is a lock being taken right now;
-        // give the winner time to write its pid before assuming it is dead.
-        if attempt < 9 {
-          @async.sleep(50)
+      None => {
+        // Empty or garbage: the gap between `CreateNew` and the write that
+        // follows it. How long to wait for that write is answered by the file's
+        // age, not by a retry count. A count is a guess about how long another
+        // process needs to perform one write, and the process can be stopped,
+        // cgroup-throttled or merely descheduled for longer than the guess
+        // allows — after which its live lock is stolen and two daemons start,
+        // which is exactly what this lock exists to prevent. The mtime is set
+        // when the file is created, so age is a fact about the lock.
+        let mtime = @fs.mtime(path) catch { _ => return true }
+        let age_ms = @async.now() -
+          (mtime.0 * 1000L + mtime.1.to_int64() / 1000000L)
+        if age_ms >= grace_ms {
+          return true
         }
+        @async.sleep(50)
+      }
     }
   }
   true
