@@ -76,27 +76,18 @@ jobs:
           ./scripts/build-linux-static.sh dist/pm3-static
           qemu-x86_64 -cpu qemu64 dist/pm3-static version
 
-      - name: One daemon for many concurrent clients
-        run: ./scripts/test-concurrent-start.sh
-
-      # `--fix` has to end the processes the orphan started, not only the
-      # orphan: a SIGKILL to the daemon leaves them running, unsupervised and
-      # invisible, next to the copies the survivor owns. Only counting them
-      # against the real binary shows that.
-      - name: Doctor cleans up an orphan and its processes
-        run: ./scripts/test-doctor-orphan.sh
-
-      # The daemon is reachable from any local process and holds every
-      # supervised app: a connection it cannot bound is a connection that can
-      # take the whole machine's supervision down with an OOM kill.
-      - name: A flood of connections cannot take the daemon down
-        run: ./scripts/test-connection-flood.sh
-
-      # The state directory is the credential, and `dump.json` carries each
-      # app's env verbatim: the file mode has to survive a copy out of the
-      # directory, which is the case no in-process assertion can see.
-      - name: The state directory hands out the token only to its owner
-        run: ./scripts/test-state-permissions.sh
+      # Every end-to-end suite through one entry point, against the release
+      # binary built above: each script still runs on its own while working on
+      # one of them, but they share one build here and a failing suite does not
+      # hide the ones after it.
+      #
+      # What they cover, each for a reason no in-process assertion can see:
+      # - one daemon for many concurrent clients (the lock, not the code path)
+      # - `--fix` ends the orphan's processes, not only the orphan
+      # - a burst of connections cannot cost the daemon its memory
+      # - the state directory hands the token only to its owner
+      - name: End-to-end suites
+        run: ./scripts/e2e.sh "$PWD/_build/native/release/build/cmd/pm3/pm3.exe"
 
   shellcheck:
     name: lint install.sh
@@ -108,6 +99,9 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq shellcheck
           shellcheck install.sh scripts/*.sh
+          # The end-to-end suites shell out to this; a syntax error in it would
+          # only show up in the step that measures the token, not here.
+          python3 -m py_compile scripts/token_probe.py
 
   npm:
     name: lint the npm wrapper

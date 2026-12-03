@@ -48,32 +48,38 @@ sleep 2
 
 port=$(cat "$PM3_HOME/daemon.port")
 counts=$(python3 - "$port" "$FLOOD" <<'PY'
-import socket, sys
+import select, socket, sys
 
 port, total = int(sys.argv[1]), int(sys.argv[2])
 conns, refused, held = [], 0, 0
 for _ in range(total):
     try:
-        s = socket.create_connection(("127.0.0.1", port), timeout=2)
+        conns.append(socket.create_connection(("127.0.0.1", port), timeout=2))
     except OSError:
         # Not a refusal: the connection never got made at all.
         continue
-    s.settimeout(2)
-    conns.append(s)
-    try:
-        data = s.recv(4096)
-    except socket.timeout:
-        # Held open, waiting for a request line: this one counts against the
-        # cap. A timeout is not a refusal, which is what an earlier version of
-        # this test got wrong — it read every timeout as "refused" and reported
-        # 200 of 200 turned away by a cap of 128.
-        data = b""
-    except OSError:
-        data = b""
-    if b"refused" in data:
-        refused += 1
-    else:
-        held += 1
+
+# One `select` for the whole burst, not a `recv` timeout per connection: the
+# 128 connections the daemon holds open never become readable, and reading them
+# one at a time made this test 260 s of pure waiting. What matters is which of
+# them the daemon answered, and that is known as soon as the readable set is.
+eligible = list(conns)
+while eligible:
+    ready, _, _ = select.select(eligible, [], [], 0.5)
+    if not ready:
+        break
+    for s in ready:
+        eligible.remove(s)
+        try:
+            data = s.recv(4096)
+        except OSError:
+            data = b""
+        if b"refused" in data:
+            refused += 1
+        else:
+            held += 1
+
+held += len(eligible)  # never answered: the cap let them in and is waiting
 for s in conns:
     s.close()
 print(refused, held)

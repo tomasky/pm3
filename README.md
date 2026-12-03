@@ -101,6 +101,20 @@ moon build --target native
 
 ### Static Linux build
 
+### Tests
+
+```
+moon test --target native            # unit and whitebox tests
+./scripts/e2e.sh --build             # every end-to-end suite against one build
+```
+
+`scripts/e2e.sh` runs the suites in `scripts/test-*.sh` against a single release
+binary and reports which one broke; each script still takes a binary path and
+runs on its own while working on it. The suites are the things no in-process
+assertion can see: two clients racing to start a daemon, `doctor --fix` ending
+the orphan's processes, a flood of connections against the daemon's memory cap,
+and the state directory handing the token only to its owner.
+
 `scripts/build-linux-static.sh` produces a fully static binary with musl, which
 is what the release workflow publishes. A glibc build records the build
 machine's symbol versions, so a binary built on a new runner refuses to start
