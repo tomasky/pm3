@@ -842,6 +842,21 @@ starts. Without the caps, a local process that opened sockets and never sent a
 newline grew the daemon's buffer until the OOM killer took it — and with it
 every supervised app.
 
+A connection that has not named its request in five seconds gives its slot back.
+The deadline is not about slow machines — the client writes its request
+immediately after `connect` — it is what keeps the cap from being a lockout.
+Measured before it: 128 connections that sent nothing held every slot, and then
+
+    list exit=1 :  >>>> In-memory pm3 is out-of-date, do:
+    kill exit=0 : refused: the daemon is serving 128 connections already
+
+`kill` reported success for having done nothing, `list` blamed the build, and the
+daemon went on supervising apps nobody could reach with `SIGKILL` as the only way
+back in. With the deadline, control returned after 4s while the flood was still
+holding all 128. A refusal now says `refused: …`, exits non-zero, and is never
+read as version skew — the client checks the prefix rather than treating every
+failure as "old daemon".
+
 The token is rotated by `pm3 update`, which already restarts the daemon: the
 old token dies with the process that held it, and the new daemon writes a fresh
 one after the old has exited. That is deliberately not a separate subcommand —

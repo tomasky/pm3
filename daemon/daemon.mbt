@@ -674,6 +674,42 @@ let max_connections : Int32 = 128
 let max_request_bytes : Int32 = 8 * 1024 * 1024
 
 ///|
+/// A failure the client must not read as version skew.
+///
+/// `warn_if_daemon_is_stale` asks the daemon for its version and, when that
+/// answer is a failure, used to conclude "out-of-date" — measured:
+///
+///     list exit=1 :  >>>> In-memory pm3 is out-of-date, do:
+///
+/// while the daemon was healthy and had merely refused for capacity. The prefix
+/// is stamped here, in one function, so the client's test for it is a test of one
+/// decision rather than of three spellings.
+let refusal_prefix : String = "refused: "
+
+///|
+/// A refusal: the daemon is up and understood the request, and is declining to
+/// act on it. This is not a version problem and the operator cannot fix it by
+/// running `pm3 update`.
+fn refusal(reason : String) -> @pm3.Response {
+  @pm3.Response::failure(refusal_prefix + reason)
+}
+
+///|
+/// How long a connection may take to name its request: five seconds.
+///
+/// Without a deadline the connection cap is a lockout, not a defence. Measured:
+/// 128 connections that send nothing held every slot, after which `pm3 kill`
+/// itself was refused — the daemon answering `refused: the daemon is serving 128
+/// connections already` while continuing to supervise, with no way back except
+/// `SIGKILL`. A slot is only worth holding if holding it costs something, so a
+/// connection that has not named a request in five seconds gives it back, and the
+/// operator's next command gets through instead of being refused forever.
+///
+/// Five seconds is not a guess about machine speed: the client writes its request
+/// immediately after `connect`, so this bounds an idle socket and nothing else.
+let request_line_timeout_ms : Int32 = 5000
+
+///|
 /// Read one newline-terminated request, or explain why it will not be read.
 async fn read_request_line(conn : @socket.Tcp) -> Result[String, String] {
   let buf = StringBuilder()
@@ -715,12 +751,25 @@ async fn handle_connection(
   defer {
     state.conns = state.conns - 1
   }
-  let text = match read_request_line(conn) {
-    Err(message) =>
+  let text = match
+    @async.with_timeout_opt(request_line_timeout_ms, () => {
+      read_request_line(conn)
+    }) {
+    Some(Ok(text)) => text
+    Some(Err(message)) =>
       return conn.write(@pm3.encode_response(@pm3.Response::failure(message))) catch {
         _ => ()
       }
-    Ok(text) => text
+    None =>
+      return conn.write(
+        @pm3.encode_response(
+          refusal(
+            "no request within \{request_line_timeout_ms}ms; the connection slot is given back",
+          ),
+        ),
+      ) catch {
+        _ => ()
+      }
   }
   let response = match @pm3.decode_request(text) {
     None => @pm3.Response::failure("malformed request")
@@ -728,8 +777,8 @@ async fn handle_connection(
       // The token is checked before the command is looked at, so an
       // unauthenticated client learns nothing about what this daemon can do.
       if !@pm3.token_matches(state.token, request.token) {
-        @pm3.Response::failure(
-          "refused: the request carried no matching token; read \{@pm3.pm3_token_path()} or restart the daemon",
+        refusal(
+          "the request carried no matching token; read \{@pm3.pm3_token_path()} or restart the daemon",
         )
       } else {
         // A failing request must answer with an error, not fail this task:
@@ -761,8 +810,8 @@ async fn accept_loop(
       // hanging until it times out.
       conn.write(
         @pm3.encode_response(
-          @pm3.Response::failure(
-            "refused: the daemon is serving \{max_connections} connections already",
+          refusal(
+            "the daemon is serving \{max_connections} connections already",
           ),
         ),
       ) catch {
@@ -839,6 +888,11 @@ pub async fn run_daemon() -> Unit {
   let state = DaemonState::new(config, config_source)
   state.load()
   normalize_loaded_state(state)
+  // A `.gz.tmp` here is a compression a hard-killed predecessor never finished:
+  // its encoder is gone with the process, so the file is abandoned by
+  // definition. Swept before any app starts, because "abandoned" is a claim
+  // that is only true while nothing is compressing.
+  sweep_compress_temps(state)
   // The daemon's own log rotates under the same policy as application logs —
   // `pm2-logrotate` rotates `pm2.log` the same way — while `reloadLogs` and
   // the cron trigger leave it alone, again matching `pm2-logrotate`.

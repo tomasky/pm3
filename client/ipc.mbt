@@ -262,6 +262,14 @@ pub async fn start_daemon() -> Unit {
 }
 
 ///|
+/// The daemon's word for "up, understood you, declining to act".
+///
+/// Stamped by `refusal` in `daemon/daemon.mbt`. Kept as a literal on both sides
+/// because the wire carries a message string, not a kind: the client cannot ask a
+/// daemon that predates a field what that field means.
+let refusal_prefix : String = "refused: "
+
+///|
 /// Whether this client already compared its build with the daemon's. The
 /// daemon cannot change version under a running command, so one check is
 /// enough.
@@ -305,6 +313,18 @@ async fn warn_if_daemon_is_stale() -> Unit {
   let request = @pm3.Request::new(@pm3.cmd_version)
   match @async.with_timeout_opt(10000, () => try_call(request)) {
     Some(Some(response)) => {
+      // A refusal is not evidence of skew: the daemon is up, understood the
+      // request, and declined it. Measured before this, with 128 connections
+      // held, `pm3 list` printed
+      //
+      //     >>>> In-memory pm3 is out-of-date, do: $ pm3 update
+      //
+      // about a daemon of the same build that had merely refused for capacity —
+      // sending the operator to run a command that cannot help, and away from the
+      // one that would (closing the connections).
+      if !response.ok && response.msg.has_prefix(refusal_prefix) {
+        return
+      }
       // A daemon old enough to not know `version` answers with a failure.
       let remote = if response.ok { response.msg } else { "unknown" }
       if remote != @pm3.pm3_version {

@@ -1202,6 +1202,15 @@ async fn cmd_resurrect() -> Unit {
 /// `pm3 kill` — stop the daemon (leaves child processes stopped).
 async fn cmd_kill() -> Unit {
   let response = call(@pm3.Request::new("kill"))
+  // A refusal is not a shutdown. Measured before this, with 128 connections
+  // held, `pm3 kill` printed `refused: the daemon is serving 128 connections
+  // already` and exited 0 — a command reporting success for having done nothing,
+  // which a script wrapping it (`pm3 kill && pm3 start`) reads as "the old daemon
+  // is gone" while it is still supervising.
+  if !response.ok {
+    print_error("pm3: \{response.msg}")
+    return
+  }
   print_line(response.msg)
 }
 

@@ -106,6 +106,8 @@ pub fn start_managed(@async.TaskGroup[Unit], DaemonState, Managed) -> Unit
 
 pub async fn stop_managed(DaemonState, Managed) -> Unit
 
+pub async fn sweep_compress_temps(DaemonState) -> Unit
+
 pub async fn wait_members_gone(Array[ProcStat], Int32) -> Bool
 
 pub async fn which(String) -> String?

@@ -4,7 +4,7 @@
 The rotated-out token must be refused by the daemon itself, not merely replaced
 on disk: a client that kept a copy of it is the case rotation exists for.
 
-Usage: token.py <port> <old-token> <new-token>
+Usage: token_probe.py <port> <old-token> <new-token>
 Exits 0 when the old one is refused and the new one works.
 """
 import json

@@ -110,7 +110,16 @@ status=$("$PM3" list 2>/dev/null | grep ' s1 ' | grep -oE 'online|stopped|stoppi
 [ ! -e "$PM3_HOME/.pm3-doctor-probe" ] || fail "doctor left its probe file behind"
 
 "$PM3" kill >/dev/null 2>&1 || true
-sleep 1
-[ "$(pgrep -f -c "God Daemon ($PM3_HOME)" || true)" -eq 0 ] || fail "pm3 kill left a daemon behind"
+# `wait_for_no_daemon`, not `sleep 1`: shutdown after 128 held connections is not
+# one sleep's worth of work, and a fixed sleep is a guess that fails under load —
+# measured at 1.8s in a full run against 0.4s alone, so the old line reported a
+# leftover whenever the machine was busy. The wait states its budget (10s) and its
+# condition, so a real hang still fails and does not look like a slow machine.
+wait_for_no_daemon || fail "pm3 kill left a daemon behind"
+# `daemon_count` (lib.sh) escapes the parentheses, so this can actually fail.
+# The unescaped form used to sit here: `pgrep -f "God Daemon (…)"` reads the
+# parens as a regex group and matches nothing, so the assertion was true whether
+# or not a daemon survived — a check that cannot fail is not a check.
+[ "$(daemon_count)" -eq 0 ] || fail "pm3 kill left a daemon behind"
 
 echo "OK: $FLOOD connections held $held and refused $refused, and the daemon kept supervising s1"
