@@ -77,6 +77,25 @@ for path in \
     fail "${name#"$PM3_HOME"/} is $(mode_of "$name"), expected $want"
 done
 
+# Rotation writes through a code path of its own, and the compressed copy is what
+# gets kept: it was `0644` while the log it came from was `0600`, so the rule held
+# for the file that is thrown away and not for the one that survives.
+rot="$work/rot-$$.sh"
+printf '#!/bin/sh\nwhile :; do echo "line padding padding padding"; done\n' >"$rot"
+chmod +x "$rot"
+"$PM3" set logrotate:max_size 8K >/dev/null 2>&1 || fail "could not set max_size"
+"$PM3" set logrotate:compress true >/dev/null 2>&1 || fail "could not set compress"
+"$PM3" start "$rot" --name r1 >/dev/null 2>&1 || fail "could not start r1"
+wait_for_status r1 online || fail "r1 did not come online"
+"$PM3" reloadLogs >/dev/null 2>&1 || fail "could not rotate the logs"
+sleep 2
+gz=$(find "$PM3_HOME/logs" -name '*.gz' -print -quit)
+[ -n "$gz" ] || fail "no compressed rotation was produced, so this proves nothing"
+[ "$(mode_of "$gz")" = "600" ] ||
+  fail "compressed rotation $(basename "$gz") is $(mode_of "$gz"), expected 600"
+"$PM3" delete r1 >/dev/null 2>&1 || true
+grep -q "$secret" "$PM3_HOME/dump.json" || fail "deleting r1 lost the s1 env"
+
 # The secret has to actually be in the dump for the mode to mean anything;
 # otherwise this test would pass on a dump that simply forgot the env.
 grep -q "$secret" "$PM3_HOME/dump.json" ||
@@ -150,6 +169,26 @@ for leftover in "$PM3_HOME"/*.tmp; do
     fail "an atomic write left $(basename "$leftover") behind"
   fi
 done
+# A corrupt dump is moved aside rather than overwritten, and the aside copy is a
+# verbatim copy of the file that carries `env`: it was `0644` holding the password,
+# which is the same leak as the dump's, one rename later.
+#
+# The daemon has to be gone for this to be a *load*: a live one holds the process
+# table in memory and never reads the file, which is why the first version of this
+# block passed the edit to a running daemon and saw no aside copy at all.
+"$PM3" kill >/dev/null 2>&1 || true
+wait_for_no_daemon || fail "a daemon survived the kill before the corrupt-dump check"
+cp "$PM3_HOME/dump.json" "$work/dump-full.json"
+size=$(wc -c <"$PM3_HOME/dump.json")
+head -c "$((size / 2))" "$work/dump-full.json" >"$PM3_HOME/dump.json"
+"$PM3" list >/dev/null 2>&1 || true
+sleep 1
+aside="$PM3_HOME/dump.json.corrupt"
+[ -e "$aside" ] || fail "a corrupt dump was not moved aside"
+[ "$(mode_of "$aside")" = "600" ] ||
+  fail "dump.json.corrupt is $(mode_of "$aside"), expected 600 (it carries app env)"
+grep -q "$secret" "$aside" || fail "the aside copy has no secret, so its mode proves nothing"
+
 "$PM3" kill >/dev/null 2>&1 || true
 
-echo "OK: state dir 700, token 600 and unlogged, dump 600, update kills the old token"
+echo "OK: state dir 700, token 600 and unlogged, dump 600, rotation 600, corrupt copy 600"

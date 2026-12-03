@@ -297,6 +297,17 @@ Every `start` option has a config key of the same name:
 An unknown key is an error, not a shrug — a misspelled `max_memory_restart`
 fails immediately instead of silently leaving the limit off.
 
+Two writers were the exceptions, and both wrote a file that carries a secret:
+rotated `.gz` logs and the `dump.json.corrupt` copy were `0644` while the files
+they were made from were `0600` — the rule held for the file that is thrown away
+and not for the one that survives. `scripts/test-state-permissions.sh` now walks
+both paths, because it only ever looked at the live files.
+
+`config.toml` is the one file here whose mode pm3 does not own. It carries the
+rotation policy and no secret, and it may be a file the user placed somewhere on
+purpose (`--config /etc/pm3.toml`, `0640` on a shared host), so a save leaves the
+mode it found and only a file pm3 creates is `0600`.
+
 `max_restarts` counts *unstable* restarts: a run longer than `min_uptime` resets
 the count, so an app that restarts after a healthy run is never errored by the
 budget. `max_restarts = 0` means no restarts at all — the first exit errors the app

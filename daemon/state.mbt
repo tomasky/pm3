@@ -194,7 +194,16 @@ pub async fn DaemonState::load(self : DaemonState) -> Unit {
       // would otherwise replace the only copy of the process list with the
       // empty table this load produced, losing every name and launch spec.
       let aside = path + ".corrupt"
-      @fs.write_file(aside, text, create_mode=@fs.CreateOrTruncate) catch {
+      // `0600` for the same reason the dump itself is: the aside copy is a
+      // verbatim copy, `env` included, and it outlives the dump it came from.
+      // Measured before this: `dump.json.corrupt` was `0644` holding a line from
+      // an app started with `--env DB_PASSWORD=hunter2`.
+      @fs.write_file(
+        aside,
+        text,
+        create_mode=@fs.CreateOrTruncate,
+        permission=0o600,
+      ) catch {
         _ => ()
       }
       @fs.remove(path, allow_missing=true)

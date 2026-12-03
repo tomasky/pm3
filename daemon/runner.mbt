@@ -261,10 +261,17 @@ async fn compress_file(path : String) -> Unit {
   let input = @fs.open(path, mode=@fs.ReadOnly, create_mode=@fs.OpenExisting) catch {
     _ => return
   }
+  // `permission=0o600` is not decoration: the rotated log is written by this
+  // path, not by `LogSink::open_live`, so nothing else sets the mode and the
+  // process umask wins. Measured before this: the live log was `0600` and its
+  // compressed copy, made from the same bytes a moment later, was `0644` — a log
+  // readable in every `tar`, backup or image layer the state directory was
+  // copied into, while the uncompressed original was not.
   let output = @fs.open(
     gz,
     mode=@fs.WriteOnly,
     create_mode=@fs.CreateOrTruncate,
+    permission=0o600,
   ) catch {
     _ => {
       input.close()
