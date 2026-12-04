@@ -448,6 +448,11 @@ answers that with `no such process`, followed by where the rest is:
 pm3: no such process; the table cuts names at 38 characters — the full one is 'www…www'
 ```
 
+Measured against PM2 7.1.3 with the same 45-character name, the cell is the same 38
+characters including the ellipsis, and `pm2 stop <the cut name>` exits 1 with
+`Process or Namespace … not found` while the app stays online — the same refusal, one
+detail shorter. The hint is the part PM2 does not say.
+
 The hint never changes what is selected. An exact match is the only match, so a name
 that is a prefix of another app (`worker` against `worker-extra`) still selects only
 itself, and a prefix shared by several apps is refused by listing them:
@@ -777,6 +782,22 @@ When both day-of-month and day-of-week are restricted, the schedule fires if
 - A run shorter than `--min-uptime` increments the *unstable restarts* counter.
 - `--max-memory-restart` is enforced by a monitor that samples
   `/proc/<pid>/status` every two seconds.
+- **Stop is idempotent, and its count is what the action was applied to.** Measured
+  against PM2 7.1.3, which also answers `✓` and exits 0 for an app that was already
+  stopped:
+
+  | case | PM2 7.1.3 | pm3 |
+  | --- | --- | --- |
+  | stop a stopped app | `exit 0`, `[PM2] [probe](0) ✓` | `exit 0`, `stopped 1 process(es)` |
+  | stop an unknown name | `exit 1`, `Process or Namespace nosuch not found` | `exit 1`, `no such process` |
+  | stop a deleted app | `exit 1`, `… probe not found` | `exit 1`, `no such process` |
+  | stop all, all stopped | `exit 0` | `exit 0` |
+  | stop all, empty daemon | `exit 1`, `No process found` | `exit 1`, `no process found` |
+
+  A second stop moves nothing: the status stays `stopped` and the restart budget
+  stays unspent, so the count is the only thing that looks like a claim. Reporting
+  `stopped 0` there would be "more honest" and would break `pm3 stop app && next` in
+  scripts that PM2 runs today.
 - A process that is no longer desired online (stopped by the user, or out of
   restarts) is left alone by `pm3 resurrect`.
 - After a daemon restart nothing can reattach to a dead child's pipes, so the

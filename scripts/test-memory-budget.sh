@@ -79,15 +79,22 @@ echo "memory restarts and the budget in $PM3_HOME"
 "$PM3" start "$app" --name unst --max-memory-restart 20M --min-uptime 10000 \
   --max-restarts 2 >/dev/null 2>&1 || fail "could not start unst"
 wait_for_status unst online || fail "unst did not come online"
-sleep 16
-st=$(status_of unst)
+# Polled for the end state, not sampled at a fixed offset: in this regime `stopping` is
+# a normal place for the app to be, and a single read at 16s can land in it. The claim
+# is that the budget *stops* the app, which means `errored` is eventually true, not that
+# it is true at one instant chosen in advance.
+for _ in $(seq 1 80); do
+  st=$(status_of unst)
+  [ "$st" = "errored" ] && break
+  sleep 0.25
+done
 u=$(field unst unstable_restarts)
 r=$(field unst restarts)
 echo "  min_uptime=10000, max_restarts=2 → status=$st restarts=$r unstable=$u"
 [ "${u:-0}" -gt 0 ] ||
   fail "a memory restart inside min_uptime did not spend the unstable budget (unstable=${u:-0}): restarts went up, the budget did not"
 [ "$st" = "errored" ] ||
-  fail "an app restarted past max_restarts unstable times is '$st', not errored: the budget does not stop it"
+  fail "an app restarted past max_restarts unstable times is '$st' after 20s, not errored: the budget does not stop it"
 [ "${r:-0}" -le 3 ] ||
   fail "the budget stopped nothing: ${r} restarts against max_restarts=2"
 
@@ -98,18 +105,39 @@ echo "  min_uptime=10000, max_restarts=2 → status=$st restarts=$r unstable=$u"
 # could clear would make an automatic restart limit into a manual data loss.
 "$PM3" restart unst >/dev/null 2>&1 ||
   fail "pm3 restart failed on an app the budget had stopped"
-sleep 1
-st=$(status_of unst)
+
+# The reset is a *low* counter, visible in a window rather than at an instant: after
+# `restart` the app climbs from 0 again, and the first sample can already be mid-cycle
+# (`status=stopping`, or `unstable=1` if a monitor tick landed first). So the window is
+# sampled and the minimum is what proves the reset — `restarts` falling below the
+# `max_restarts=2` it had reached is the budget starting over.
+min_r=99
+min_u=99
+for _ in $(seq 1 40); do
+  r=$(field unst restarts)
+  u=$(field unst unstable_restarts)
+  [ "${r:-99}" -lt "$min_r" ] && min_r=${r:-99}
+  [ "${u:-99}" -lt "$min_u" ] && min_u=${u:-99}
+  sleep 0.1
+done
+echo "  after a manual restart → lowest seen restarts=$min_r unstable=$min_u (fresh budget)"
+[ "$min_r" -lt 2 ] ||
+  fail "a manual restart did not reset restarts (lowest seen ${min_r}, it had reached 2)"
+[ "$min_u" -lt 2 ] ||
+  fail "a manual restart did not start from a fresh budget (lowest unstable seen ${min_u})"
+
+# And the fresh budget is spent again: the rule still applies, so the app returns to
+# `errored` with `max_restarts` unstable restarts against it.
+for _ in $(seq 1 160); do
+  st=$(status_of unst)
+  [ "$st" = "errored" ] && break
+  sleep 0.25
+done
 u=$(field unst unstable_restarts)
-[ "$st" = "online" ] || fail "an errored app is '$st' after a manual restart"
-[ "${u:-0}" = "0" ] ||
-  fail "a manual restart did not start from a fresh budget (unstable=${u:-0})"
-echo "  after a manual restart → status=$st unstable=$u (fresh budget)"
-sleep 6
-st=$(status_of unst)
-echo "  6s later → status=$st"
+r=$(field unst restarts)
+echo "  after the fresh budget → status=$st restarts=$r unstable=$u"
 [ "$st" = "errored" ] ||
-  fail "the fresh budget was not spent again ('$st'): a manual restart may be clearing the rule and not only the count"
+  fail "the fresh budget was not spent again ('$st' after 40s): a manual restart may be clearing the rule and not only the count"
 
 # 2. Runs longer than `min_uptime`: stable, so the budget resets and the app keeps
 #    going. Not a bug — PM2's rule — but it is the half that would hide one.
@@ -126,16 +154,42 @@ mkdir -p "$PM3_HOME"
 "$PM3" start "$app" --name stab --max-memory-restart 20M --max-restarts 2 \
   >/dev/null 2>&1 || fail "could not start stab"
 wait_for_status stab online || fail "stab did not come online"
-sleep 10
-st=$(status_of stab)
-u=$(field stab unstable_restarts)
-r=$(field stab restarts)
-echo "  min_uptime=1000,  max_restarts=2 → status=$st restarts=$r unstable=$u"
+
+# Sampled, not read once. An app that crosses its memory limit every second is *in the
+# restart cycle* most of the time: measured over 56 samples at 250ms, `online` 40,
+# `stopping` 15, `stopped` 1 — so a single sample taken after a fixed sleep reads
+# `stopping` about a quarter of the time and calls a correct supervisor stuck. That is
+# exactly what happened: this assertion passed three runs in a row and then failed with
+# `stab is 'stopping' though its runs are stable` while `restarts=3 unstable=0` — an
+# app measured mid-stop, on its way back up.
+#
+# What the suite can honestly claim is about the whole window, not an instant of it:
+# the budget never moves (runs are longer than `min_uptime`, so they are stable), the
+# status is never `errored` (the budget never stopped it), and restarts keep climbing
+# (it keeps going). The final `online` is a *reachable* state, so it is polled for
+# rather than asserted from one read.
+echo "  min_uptime=1000,  max_restarts=2 — sampling for 10s"
+stab_last=""
+stab_unstable_bad=""
+stab_errored=""
+for _ in $(seq 1 40); do
+  st=$(status_of stab)
+  u=$(field stab unstable_restarts)
+  r=$(field stab restarts)
+  [ "${u:-0}" = "0" ] || stab_unstable_bad="${stab_unstable_bad} ${u}"
+  [ "$st" != "errored" ] || stab_errored="yes"
+  stab_last="status=$st restarts=$r unstable=$u"
+  sleep 0.25
+done
+echo "  after 10s of samples → $stab_last"
+[ -z "$stab_unstable_bad" ] ||
+  fail "a run longer than min_uptime counted as unstable (unstable was${stab_unstable_bad}): stable runs must not spend the budget"
+[ -z "$stab_errored" ] ||
+  fail "the status reached 'errored' although every run was longer than min_uptime: the budget stopped a stable app"
 [ "${r:-0}" -gt 2 ] ||
   fail "a stable app was left at ${r:-0} restart(s) against max_restarts=2, though its runs are longer than min_uptime"
-[ "${u:-0}" = "0" ] ||
-  fail "a run longer than min_uptime counted as unstable (unstable=${u:-0})"
-[ "$st" = "online" ] || fail "stab is '$st' though its runs are stable"
+# It comes back up: poll for `online` instead of reading the cycle at one instant.
+wait_for_status stab online || fail "stab never returned to online after its last restart"
 
 "$PM3" kill >/dev/null 2>&1 || true
 wait_for_no_daemon || fail "pm3 kill left a daemon behind"
