@@ -900,11 +900,63 @@ When both day-of-month and day-of-week are restricted, the schedule fires if
   a subreaper. The same binaries read 1 at rest. The count is now the app's *root*
   processes — children whose cmdline names the app's script. Measured against the pre-lock
   build, that count is **7 for one app**: the suite has teeth for the bug the lock fixed.
-- **A long stop does not block the other clients.** `stop all` of twenty apps is ~1.8s of
+- **`kill` arrives while a client is driving the same apps: the daemon it answered dies.**
+  Measured, 20 apps: `pm3 kill` alone → daemon gone in **283–500ms**, pid file removed, 0 app
+  processes. `kill` 50ms into a `restart all` → both exit 0, and the end state was **one new
+  daemon owning twenty live apps**, 4 of 4 trials: the `restart all` client found no daemon,
+  spawned one, and restarted the list `kill` keeps.
+
+  PM2 7.1.3 measured the same way: the restart exits **1**, the kill 0, and 0 apps are left —
+  because `pm2 kill` wipes the list, so its restart has nothing to start. (`pm2 ping`
+  afterwards prints `Spawning PM2 daemon with pm2_home=…`: it spawns one too.) pm3 keeps the
+  list on purpose, because `resurrect` brings it back, so "the restart won" is the later
+  client speaking rather than a leftover the kill missed.
+
+  What the check asks, whatever order the two commands landed in:
+
+  | | |
+  | --- | --- |
+  | nothing outlives its daemon | every app process is a child of a live daemon; with no daemon, no app process |
+  | the table names what runs | `status=online` iff its pid is alive |
+  | the list survives | `resurrect` after the storm brings back **20**, not 19 |
+
+  That last row is a bug the first version had: the guard returned before writing
+  `desired_state`, so an app the restart reached after the teardown came back
+  `desired=stopped` and `resurrect` skipped it. The unit test read
+  `"stopped" != "online"` and said so.
+
+  The guard itself — `start_managed` does nothing when `state.running` is false, because the
+  main loop tears the daemon down within 200ms while an in-flight handler can still be paying
+  a grace — has teeth in the unit test only: without it, `"a halted daemon starts nothing"`
+  fails with `"launching" != "stopped"`. The end-to-end check cannot tell, because a new
+  daemon owns the apps either way. Said out loud rather than implied by a passing suite.
+
+  Two instruments to read this needed, both wrong first. `pm3 list` with no daemon **spawns
+  one**, so a poll loop built on it resurrects the daemon it is checking for — measured, that
+  read "still alive after 80s" three times about a daemon that was gone, and the check reads
+  `/proc` now. And the daemon's `argv[0]` is the whole `PM3 v0.2.2: God Daemon (<home>)`
+  string, not a name plus an argument: matching `argv[1]` found 0 daemons and the suite
+  failed `the 20 apps never came up` while twenty were running.
+- **A long stop does not block the other clients.** `stop all` of twenty apps is ~2s of
   awaited work in a single-threaded async daemon, so the question is whether anything else
-  gets served meanwhile. Measured during such a stop: 233 `ping`s, **min 0.4ms, p50 0.9ms,
-  max 12.6ms**; 120 real `pm3 list --json` calls (17KB answer), **p50 18ms, p95 37ms, max
-  89ms**, every one of them a whole table of 20 records. Nothing queued behind the stop.
+  gets served meanwhile. Measured during such a stop, 20 apps that ignore `SIGINT`, the stop
+  taking 1996ms: **256 `pm3 ping`s, min 3ms, p50 7ms, p95 16ms, max 33ms**, and 120 real
+  `pm3 list --json` calls (17KB answer), **p50 18ms, p95 37ms, max 89ms**, every one a whole
+  table of 20 records. Nothing queued behind the stop.
+
+  PM2 7.1.3 measured the same way, 10 apps that ignore `SIGINT`: its `stop all` took
+  **17380ms** — it pays the 1600ms grace per app, in turn — and 95 `pm2 ping`s answered
+  min 120ms, p50 162ms, p95 302ms, max 885ms. Slower on both counts, and the pings are
+  slower because each one starts a node process.
+
+  `pm3 ping` is a command of its own now. The daemon had answered `ping` since the answer
+  started carrying its pid, but the client never asked, so `pm3 ping` printed
+  `pm3: unknown command 'ping'` — and an earlier version of this bullet reported "233
+  pings, p50 0.9ms" from measuring exactly that: the CLI refusing an unknown command
+  without ever contacting the daemon. A sub-millisecond number for a round trip to another
+  process was the tell. Like `pm2 ping`, it **starts the daemon if none is running**, which
+  is the other half of why it is not a liveness probe: a poll loop built on it resurrects
+  the daemon it is checking for.
 - **The grace period is paid only when the work refuses to leave, and it is paid per app,
   in turn.** Measured, a daemonizing app's worker in two shapes, same `kill_timeout` of
   1600ms:

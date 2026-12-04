@@ -1,0 +1,198 @@
+#!/usr/bin/env bash
+#
+# End-to-end check on `pm3 kill` arriving while a client drives the same apps.
+#
+# `kill` is the one command that must not lose: the daemon it answered has to die, and the
+# apps it was told to halt have to be gone. `halt_all_managed` runs after the main loop
+# notices `running = false`, and it takes no locks — while an in-flight handler (a 20-app
+# restart pays a grace, ~1.8s) keeps running into the teardown.
+#
+# Measured before writing this, 20 apps:
+#
+#   kill alone → daemon gone in 360–500ms, pid file removed, 0 app processes
+#
+#   kill 50ms into a `restart all` → both commands exit 0. The original daemon always dies;
+#   what survives is sometimes nothing and sometimes **one new daemon owning twenty live
+#   apps**, because the `restart all` client found no daemon, spawned one, and restarted the
+#   list `kill` keeps. PM2 7.1.3 measured the same way answers exit 1 for the restart and
+#   0 for the kill and leaves 0 apps — `pm2 kill` wipes the list, so its restart has nothing
+#   to start (`pm2 ping` also spawns: `Spawning PM2 daemon with pm2_home=…`). pm3 keeps the
+#   list on purpose, because `resurrect` brings it back, so "the restart won" is a real
+#   outcome and not a leak.
+#
+# So the check is not "nothing runs after kill" — a later client may legitimately start a
+# daemon. It is what is wrong whatever order the two commands landed in:
+#
+#   nothing outlives its daemon  — with a daemon answering, every app process is its child;
+#                                  with none, no app process at all. An app reparented to
+#                                  pid 1 is one that outlived the thing that owned it.
+#   the table names what runs    — if a daemon answers, `status=online` iff its pid is alive
+#   desired survives the storm   — the apps are still in the dump, so `resurrect` after the
+#                                  final kill brings back twenty, not nineteen
+#
+# Read the daemon with `/proc`, never `pm3 list`: `pm3 list` with no daemon **spawns one**,
+# so a poll loop built on it resurrects the daemon it is checking for and never converges —
+# measured, that read "still alive after 80s" three times before this. And count apps by
+# argv[0], never `pgrep -f probe-aN`: that matches `probe-a10` through `probe-a19` too, and
+# `pgrep -f probe-a` matches this script's own command line — measured, it killed the suite
+# with exit 137.
+#
+# Usage: scripts/test-kill-under-load.sh [path-to-pm3]
+
+set -uo pipefail
+
+cd "$(dirname "$0")/.." || exit 1
+
+PM3=${1:-_build/native/release/build/cmd/pm3/pm3.exe}
+
+work=$(mktemp -d)
+export PM3_HOME="$work/home"
+trap 'pkill -9 -f "God Daemon ($PM3_HOME)" 2>/dev/null || true; pkill -9 -f "^probe-a" 2>/dev/null || true; rm -rf "$work"' EXIT
+
+# shellcheck source=scripts/lib.sh
+. "$(dirname "$0")/lib.sh"
+
+fail() {
+  echo "FAIL: $*" >&2
+  echo "--- pm3.log tail ---" >&2
+  tail -8 "$PM3_HOME/pm3.log" >&2 || true
+  exit 1
+}
+
+# One [argv0, ppid] read of every process, exact: `probe-a1` cannot match `probe-a10`, and
+# this script's own command line — which carries these words — cannot match at all, because
+# it is argv[0] that is compared.
+cat >"$work/psx.py" <<'PY'
+import os, sys
+
+def argv(pid):
+    try:
+        return [a.decode() for a in open("/proc/%d/cmdline" % pid, "rb").read().split(b"\0") if a]
+    except OSError:
+        return []
+
+def ppid(pid):
+    try:
+        for line in open("/proc/%d/status" % pid):
+            if line.startswith("PPid:"):
+                return int(line.split()[1])
+    except OSError:
+        pass
+    return 0
+
+home = os.environ["PM3_HOME"]
+daemons, probes = [], []
+for p in os.listdir("/proc"):
+    if not p.isdigit():
+        continue
+    pid = int(p)
+    a = argv(pid)
+    # `PM3 v0.2.2: God Daemon (<home>)` is one argv[0], not a name plus an argument.
+    if a and a[0].startswith("PM3 v") and "God Daemon (%s)" % home in a[0]:
+        daemons.append(pid)
+    elif a and a[0].startswith("probe-a") and a[0][7:].isdigit():
+        probes.append((a[0], pid, ppid(pid)))
+
+mode = sys.argv[1]
+if mode == "daemons":
+    print(len(daemons))
+elif mode == "probes":
+    print(len(probes))
+elif mode == "owned":
+    # Every app must be a child of a live daemon; answer the ones that are not.
+    print(" ".join("%s(%d) parent=%d" % (name, pid, pp)
+                   for name, pid, pp in probes if pp not in daemons))
+PY
+psx() { python3 "$work/psx.py" "$@"; }
+
+# Settle: the daemon is gone and no app is left, or a daemon is answering and owns them.
+# Polled because a new daemon takes a moment to start its apps.
+settled() {
+  local dl pr unowned
+  dl=$(psx daemons)
+  pr=$(psx probes)
+  unowned=$(psx owned)
+  if [ "$dl" = "0" ] && [ "$pr" = "0" ]; then return 0; fi
+  if [ "$dl" -ge 1 ] && [ -z "$unowned" ]; then return 0; fi
+  return 1
+}
+
+start_apps() {
+  local k
+  for k in $(seq 1 20); do
+    printf '#!/bin/bash\nexec -a "probe-a%s" sleep 300\n' "$k" >"$work/a$k.sh"
+    chmod +x "$work/a$k.sh"
+    "$PM3" start "$work/a$k.sh" --name "a$k" >/dev/null 2>&1 ||
+      fail "could not start a$k"
+  done
+  wait_until 10000 settled || fail "the 20 apps never came up"
+  [ "$(psx probes)" = "20" ] || fail "$(psx probes) app processes for 20 apps"
+}
+
+kill_everything() {
+  timeout 60 "$PM3" kill >/dev/null 2>&1 || true
+  wait_until 30000 no_daemon_and_no_apps || fail "pm3 kill left $(psx daemons) daemons and $(psx probes) apps"
+}
+
+no_daemon_and_no_apps() {
+  [ "$(psx daemons)" = "0" ] && [ "$(psx probes)" = "0" ]
+}
+
+require_pm3
+mkdir -p "$PM3_HOME"
+
+# 1. `kill` alone: the contract, and the baseline for everything below.
+start_apps
+
+start=$(now_ms)
+"$PM3" kill >/dev/null 2>&1 || fail "pm3 kill failed"
+wait_until 30000 no_daemon_and_no_apps || fail "kill alone left $(psx daemons) daemons, $(psx probes) apps"
+ms=$(( $(now_ms) - start ))
+[ -f "$PM3_HOME/daemon.pid" ] && fail "kill alone left daemon.pid behind"
+echo "  kill alone, 20 apps: gone in ${ms}ms, pid file removed"
+
+# 2. `kill` landing in the middle of `restart all`.
+for trial in $(seq 1 4); do
+  start_apps
+  ( timeout 60 "$PM3" restart all >/dev/null 2>&1; echo $? >"$work/rcR" ) &
+  r=$!
+  sleep 0.05
+  ( timeout 60 "$PM3" kill >/dev/null 2>&1; echo $? >"$work/rcK" ) &
+  k=$!
+  wait "$r" 2>/dev/null
+  wait "$k" 2>/dev/null
+  wait_until 30000 settled || fail "trial $trial: not settled — $(psx daemons) daemons, $(psx probes) apps, unowned: $(psx owned)"
+  dl=$(psx daemons)
+  pr=$(psx probes)
+  echo "  trial $trial: restart exit=$(cat "$work/rcR") kill exit=$(cat "$work/rcK") → $dl daemon(s), $pr app process(es)"
+  # Whichever won, no app may outlive its daemon and none may be doubled.
+  [ -z "$(psx owned)" ] || fail "trial $trial: apps outlived their daemon: $(psx owned)"
+  [ "$pr" -le 20 ] || fail "trial $trial: $pr app processes for 20 apps"
+  if [ "$dl" -ge 1 ]; then
+    # A daemon is answering: the table has to name what runs.
+    "$PM3" list --json >"$work/table.json" 2>/dev/null || fail "trial $trial: pm3 list failed"
+    python3 - "$work/table.json" "$trial" <<'PY' || fail "trial $2: the table does not match what is running"
+import json, os, sys
+apps = json.load(open(sys.argv[1]))
+for a in apps:
+    alive = bool(a["pid"]) and os.path.isdir("/proc/%d" % a["pid"])
+    assert (a["status"] == "online") == alive, (
+        "%s: status=%s pid=%s alive=%s" % (a["name"], a["status"], a["pid"], alive))
+PY
+  fi
+  kill_everything
+done
+
+# 3. The apps are still desired online, so a resurrect after the storm brings back twenty —
+#    not nineteen, which is what a guard that writes `desired=stopped` on the way out costs.
+"$PM3" resurrect >/dev/null 2>&1 || fail "pm3 resurrect failed after the storm"
+wait_until 20000 settled || fail "resurrect after the storm did not settle"
+apps=$("$PM3" list --json 2>/dev/null | python3 -c 'import json,sys; print(len(json.load(sys.stdin)))')
+[ "$apps" = "20" ] || fail "resurrect brought back $apps of 20 apps after the storm"
+[ "$(psx probes)" = "20" ] || fail "resurrect left $(psx probes) of 20 apps running"
+echo "  resurrect after the storm brought back 20 apps, all running"
+
+kill_everything
+"$PM3" doctor >/dev/null 2>&1 || fail "doctor reports a problem after the storms"
+kill_everything
+echo "OK: kill under load leaves no app without a daemon, a table that names what runs, and a list resurrect can restore"

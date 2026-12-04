@@ -1496,6 +1496,7 @@ async fn print_help() -> Unit {
     ("logrotate", "show the log rotation policy"),
     ("set logrotate:<key> <value>", "change the log rotation policy"),
     ("config [init|apps] [...]", "show or create the global config file"),
+    ("ping", "check that the daemon answers"),
     ("save", "save the process list"),
     ("resurrect", "bring saved processes back up"),
     ("update", "restart the daemon with this pm3 build"),
@@ -1653,6 +1654,22 @@ pub async fn main_cli() -> Unit {
       let response = call(request)
       if response.ok {
         print_line(response.msg)
+      } else {
+        print_error("pm3: \{response.msg}")
+      }
+    }
+    // The daemon has answered `ping` since the answer carried its pid; the client never
+    // asked. PM2 has `pm2 ping` (it prints `{ msg: 'pong' }`, and *starts* a daemon if none
+    // is running), so this is the one command that is cheapest to have and hardest to
+    // measure without: every liveness probe built on `pm3 list` **spawns the daemon it is
+    // checking for** — measured, a poll loop written that way read "kill left a daemon
+    // behind" three times about a daemon that was gone, because the loop had just started
+    // another one.
+    "ping" => {
+      let response = call(@pm3.Request::new("ping"))
+      if response.ok {
+        // PM2's shape, so a script that greps for `pong` reads the same either way.
+        print_line("{ msg: 'pong' }")
       } else {
         print_error("pm3: \{response.msg}")
       }

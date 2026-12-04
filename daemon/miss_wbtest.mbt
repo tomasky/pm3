@@ -75,3 +75,42 @@ test "a refused name says where the rest of it is" {
   // it, expecting "", while "worker" is of course a prefix of "worker-extra". A test
   // for an unreachable input is a place to be wrong about a case that cannot happen.
 }
+
+///|
+/// A start that arrives after the daemon has been told to shut down does not spawn.
+///
+/// Measured: `pm3 kill` and a `pm3 restart all` of twenty apps issued 50ms apart both
+/// exited 0, the pid file was removed and the log said `PM3 successfully stopped` — and
+/// twenty app processes were running afterwards. What that turned out to be is the
+/// `restart all` *client* finding no daemon and spawning a new one (PM2's `pm2 ping` does
+/// the same: "Spawning PM2 daemon"), not the old daemon surviving. But the old daemon's
+/// own restart handler is still in flight while the main loop tears down, and its
+/// `start_managed` calls run *after* the teardown — so the guard is what says a halted
+/// daemon cannot bring a process up, whatever the client later does.
+///
+/// The `desired_state` stays online on purpose: a `kill` is not a decision about the app,
+/// and a `resurrect` after it brings the list back. What must not happen is the record
+/// saying online, because nothing was started.
+async test "a halted daemon starts nothing" {
+  let state = DaemonState::new(
+    @pm3.default_logrotate_config(),
+    @pm3.default_config_source(),
+  )
+  let managed : Managed = {
+    app: @pm3.App::new("late", "/bin/sleep", ["300"]),
+    proc: None,
+    task: None,
+    last_cpu_ticks: 0L,
+    last_cpu_at: 0L,
+    lock: @async.Mutex::Mutex(),
+  }
+  state.apps.set(managed.app.pm_id, managed)
+  state.running = false
+  @async.with_task_group(group => {
+    start_managed(group, state, managed)
+    assert_eq(managed.app.status, @pm3.status_stopped)
+    assert_true(managed.proc is None)
+    assert_true(managed.task is None)
+    assert_eq(managed.app.desired_state, @pm3.status_online)
+  })
+}

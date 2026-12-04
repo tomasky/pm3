@@ -288,6 +288,27 @@ pub fn start_managed(
   managed : Managed,
 ) -> Unit {
   let app = managed.app
+  // No process starts after `kill` has said it is shutting the daemon down.
+  //
+  // Measured: `pm3 kill` and a `pm3 restart all` of twenty apps issued 50ms apart both
+  // exited 0, the log said `PM3 successfully stopped`, the pid file was removed — and the
+  // daemon was still alive 80s later with all twenty apps running, the last log lines being
+  // the restart's `App [a18:17] starting` and `a19`, `a20`. `kill` only flips `running` and
+  // the main loop tears down within 200ms; a restart that is already paying its shared
+  // grace keeps going, and its `start_managed` calls run *after* the teardown. 3 of 4
+  // trials; the clean trial was the one where the restart finished first.
+  //
+  // `desired_state` is still written online, because a `kill` is not a decision about the
+  // app: `resurrect` brings the list back after a kill, and an app the restart reached
+  // after the teardown has to come back with the others. What changes is that the record
+  // cannot say online, because nothing was started — and this has to be the *second*
+  // thing written, or a `kill` during a restart silently drops those apps from resurrect
+  // (measured: the test below read `desired=stopped` when the guard returned early).
+  if !state.running {
+    app.desired_state = @pm3.status_online
+    app.status = @pm3.status_stopped
+    return
+  }
   app.desired_state = @pm3.status_online
   app.status = @pm3.status_launching
   let task = group.spawn(no_wait=true, () => {
