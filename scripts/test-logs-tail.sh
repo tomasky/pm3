@@ -1,0 +1,91 @@
+#!/usr/bin/env bash
+#
+# End-to-end check on `pm3 logs`: the only command that runs until interrupted.
+#
+# It has two jobs that pull against each other — follow new lines, and stop on SIGINT
+# the way a person expects — and a tail that fails either one is a different command:
+# one that does not follow is a `cat`; one that will not stop is a process someone has
+# to `kill -9` in another shell; and one that dies with a non-zero status breaks
+# `pm3 logs | head` in any script.
+#
+# The last assertion is the one that matters most: a reader that stops the app it reads
+# is the failure that makes this command dangerous. Measured, SIGINT leaves t1 `online`
+# and `pm3 doctor` clean.
+#
+# Usage: scripts/test-logs-tail.sh [path-to-pm3]
+
+set -uo pipefail
+P=${1:-/tmp/pm3bin/pm3}
+work=$(mktemp -d)
+export PM3_HOME="$work/home"
+mkdir -p "$PM3_HOME"
+PM3=$P
+. /app/pm3/scripts/lib.sh
+
+app="$work/talker-$$.sh"
+cat >"$app" <<'EOS'
+#!/bin/sh
+i=0
+while :; do echo "hello $i"; i=$((i+1)); sleep 0.2; done
+EOS
+chmod +x "$app"
+
+cleanup() {
+  pkill -9 -f "God Daemon ($PM3_HOME)" 2>/dev/null || true
+  pkill -9 -f "$app" 2>/dev/null || true
+  rm -rf "$work" "$app"
+}
+trap cleanup EXIT
+
+fail() {
+  echo "FAIL: $*" >&2
+  echo "--- seen ---" >&2; head -6 "$work/seen" 2>/dev/null >&2 || true
+  exit 1
+}
+
+echo "pm3 logs in $PM3_HOME"
+
+"$P" start "$app" --name t1 >/dev/null 2>&1 || fail "could not start t1"
+wait_for_status t1 online || fail "t1 did not come online"
+sleep 1.5
+
+# 1. It prints what is already there.
+timeout 15 "$P" logs t1 >"$work/seen" 2>&1 &
+reader=$!
+sleep 3
+greps=$(grep -c "hello" "$work/seen" || true)
+echo "  lines after 3s: ${greps:-0}"
+[ "${greps:-0}" -gt 0 ] ||
+  fail "pm3 logs printed nothing for an app that has been writing for 1.5s"
+
+# 2. It follows: the count has to grow while nothing restarts.
+before=$greps
+sleep 3
+after=$(grep -c "hello" "$work/seen" || true)
+echo "  lines after 6s: ${after:-0}"
+[ "${after:-0}" -gt "${before:-0}" ] ||
+  fail "pm3 logs stopped following: ${before:-0} lines after 3s and ${after:-0} after 6s of an app still writing"
+
+# 3. SIGINT stops it, cleanly.
+kill -INT "$reader" 2>/dev/null || true
+stopped=0
+for _ in $(seq 1 50); do
+  kill -0 "$reader" 2>/dev/null || { stopped=1; break; }
+  sleep 0.1
+done
+wait "$reader" 2>/dev/null
+code=$?
+echo "  SIGINT → exit=$code, stopped=$stopped"
+[ "$stopped" = "1" ] || fail "pm3 logs kept running after SIGINT"
+[ "$code" = "0" ] || [ "$code" = "130" ] ||
+  fail "pm3 logs exited $code on SIGINT; a signal that a reader is expected to take is not a failure"
+
+# 4. And the app was not touched by any of it: a reader that stops the app it reads is
+#    the failure that makes `pm3 logs` dangerous.
+st=$(status_of t1)
+[ "$st" = "online" ] || fail "t1 is '$st' after pm3 logs was interrupted"
+"$P" doctor >/dev/null 2>&1 || fail "doctor reports a problem after pm3 logs was interrupted"
+
+"$P" kill >/dev/null 2>&1 || true
+wait_for_no_daemon || fail "pm3 kill left a daemon behind"
+echo "OK: pm3 logs tails, follows, stops on SIGINT without touching the app"
