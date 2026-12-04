@@ -798,6 +798,21 @@ When both day-of-month and day-of-week are restricted, the schedule fires if
   stays unspent, so the count is the only thing that looks like a claim. Reporting
   `stopped 0` there would be "more honest" and would break `pm3 stop app && next` in
   scripts that PM2 runs today.
+- **A restart storm leaves one process per app.** 250 `pm3 restart`s across ten apps,
+  four trials: ten records, ten copies, no second daemon, and `pm3 kill` converges (all
+  copies gone in 1.5–3.8s, port closed, the daemon exited). The gap this checks is real
+  in the code — `supervise` records a pid, then reads `/proc/<pid>/stat` to record the
+  start time before storing `managed.proc`, and that read is an `async fn` — so a
+  `restart` landing inside it would find no process handle and a zero start time, signal
+  nothing, and spawn a second supervisor. The recorded-pid fallback in `stop_managed` is
+  what covers it. Measured, it does.
+- **The daemon reaps its own children.** Measured after the storm: zero zombies whose
+  parent is the daemon. Zombies elsewhere in the container are pid 1's business — this
+  box's pid 1 is `express-agent serve`, which does not reap, and 700 of them had piled
+  up by the end of the audit. A zombie is not a live process: it holds no descriptor and
+  no port, `kill -0` still succeeds on it, and its `/proc/<pid>/cmdline` is empty, which
+  is why `pm3 doctor` does not count one as a daemon. Anything that asks "is it still
+  running" has to say which question it means.
 - A process that is no longer desired online (stopped by the user, or out of
   restarts) is left alone by `pm3 resurrect`.
 - After a daemon restart nothing can reattach to a dead child's pipes, so the

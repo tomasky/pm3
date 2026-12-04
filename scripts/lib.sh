@@ -45,8 +45,34 @@ daemon_count() {
 # How many copies of an app are running. The full path is passed in, so only the
 # copies carry it — the shell running the suite does not, because the path lives
 # in a variable.
+#
+# Zombies are not copies. `pgrep` counts them: a killed process keeps its cmdline
+# until it is reaped, and in a container whose pid 1 does not reap (this one: `express-
+# agent serve`, measured, 700 zombies) they accumulate. Measured on the way to the
+# last audit round, `pgrep -f -c` said an app was still running 60s after `pm3 kill`
+# when every one of those was a `<defunct>` entry. `ps` is asked and `Z` is dropped.
+# shellcheck disable=SC2009,SC2126  # `pgrep` is what is being avoided, and `grep -c`
+# counts matching lines while this counts processes — the same thing here only by
+# accident, and not worth relying on.
+#
+# `|| true` is load-bearing: the counting pipelines below end in `grep`, and under
+# `set -o pipefail` a `grep` that matches nothing fails the pipeline even though `wc`
+# printed the 0 that was wanted. Every caller writes `x=$(app_count …)` in a script with
+# `set -e`, so the assignment would exit the suite — silently, having just printed the
+# right number. That is how this suite went red for a while with no message: the count
+# was 0, the status was 1.
 app_count() {
-  pgrep -f -c -- "$1" || true
+  ps -eo stat=,args= 2>/dev/null | grep -F -- "$1" | grep -v '^Z' |
+    grep -v grep | wc -l | tr -d ' ' || true
+}
+
+# A process that has exited but not been reaped. It is not alive — it holds no
+# descriptors and no port — so anything that means "still running" has to say which
+# question it is asking. `kill -0` succeeds on one, which is how a zombie daemon
+# measured as a live daemon.
+zombie_count() {
+  ps -eo ppid=,stat=,args= 2>/dev/null | awk -v p="$1" '$1 == p && $2 ~ /^Z/' |
+    wc -l | tr -d ' ' || true
 }
 
 # The status column for an app, or empty when it is not in the table.
