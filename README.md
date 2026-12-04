@@ -987,6 +987,27 @@ stops exactly at the number written — while an app whose runs outlast `min_upt
 still restarts freely (`online restarts=4 unstable=0`), which is PM2's rule and the
 reason `min_uptime` exists.
 
+A `stop_exit_codes` entry is an intentional exit, and PM2 reports it that way:
+`HandleExit` folds a listed code into `stopping` alongside "the user asked" and
+`autorestart = false`, then sets `STOPPED_STATUS` (`lib/God.js:447`). Measured, an app
+that exited with its own listed code:
+
+    exit 0 listed:   restarts=0 unstable=0 status=errored
+
+— not restarted, so the list was read, and announced as a crash anyway. `errored` is
+what alerts are built on, so a poller that finishes its work would page someone every
+time it did exactly what it had been told. Now:
+
+    exit 0 listed:   restarts=0 unstable=0 status=stopped
+    exit 3 unlisted: restarts=5 unstable=5 status=errored
+    exit 0, no list: restarts=5
+
+`scripts/test-stop-exit-codes.sh` measures all three, because each is the others'
+false pass: only watching "listed is not restarted" passes against a supervisor that
+restarts nothing; only watching "unlisted is restarted" passes against one that
+ignores the list; and dropping the third lets zero be read as a listed code by
+accident, which is the one an absent list would hit.
+
 `scripts/test-memory-budget.sh` measures both halves, because each is the other's
 false pass: a test that only watches the budget being spent passes against a
 supervisor that stops *all* memory restarts, and one that only watches the app keep

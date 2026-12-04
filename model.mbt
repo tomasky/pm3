@@ -353,7 +353,13 @@ pub fn App::mark_exited(self : App, code : Int32) -> Unit {
   self.cpu = 0.0
   self.exit_code = code
   self.stopped_at = @env.now().reinterpret_as_int64()
-  if self.wants_stop() {
+  // A listed `stop_exit_codes` entry is an intentional exit, not a failure, and PM2
+  // reports it that way: `HandleExit` folds a listed code into `stopping` alongside
+  // "the user asked" and `autorestart = false`, and then sets `STOPPED_STATUS`
+  // (`lib/God.js:447`). Measured before this, an app that exited with its own listed
+  // code showed `status=errored` — the supervisor announcing a crash for the exit it
+  // had just been told to accept, which is what alerts are built on.
+  if self.wants_stop() || self.stop_exit_codes.contains(code) {
     self.status = status_stopped
   } else {
     self.status = status_errored
