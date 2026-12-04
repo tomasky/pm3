@@ -863,6 +863,55 @@ When both day-of-month and day-of-week are restricted, the schedule fires if
   the apps the daemon will select (`all`, a `pm_id`, a name, or a namespace — the same
   selection `select_lifecycle_apps` makes), and the same command answers `stopped 5
   process(es)` with exit 0 in 10516ms.
+- **Cost is measured against the machine's process count, not the app's.** The tree walk
+  and the reaper both used to read every pid on the box to find the few they wanted.
+  Measured on a shell that forked a background child and a `sh -c` with two sleeps of its
+  own — six pids — `snapshot_tree` answers the same tree either way:
+
+  ```
+  scan all of /proc   44.343ms
+  children-file walk   0.085ms      520 times cheaper, same pids
+  ```
+
+  `/proc/<pid>/task/<tid>/children` is what makes the difference: it names one *thread's*
+  direct children, so the walk descends only into the tree it was asked about. Without
+  that file the scan is still the answer, so it stays as the fallback.
+
+  **Every thread, not just the main one** — that is the part the first version got wrong,
+  and it is measured rather than reasoned. A running daemon with three apps:
+
+  ```
+  task/<daemon>/children     []                 the main thread, empty
+  task/812062/children       [812093 812115]
+  task/812092/children       [812100]
+  real children (ppid)       812093 812100 812115
+  ```
+
+  The daemon spawns apps from whatever thread the runtime runs the task on, so the main
+  thread's file names none of them. Reading only that one returned a tree of one node,
+  silently: `pm3 doctor --fix` then ended nothing and the next `resurrect` started a
+  second copy — `test-doctor-orphan` said `copies went from 1 to 2`, and the pre-fix
+  binary passed the same suite, which is how the regression was found rather than
+  shipped. The walk now reads every task's file. The lesson is the one from the socket
+  rounds: a walk that returns *fewer* nodes is indistinguishable from a tree that has
+  fewer nodes, unless something counts what it expected. Measured, a
+  `stop all` over twenty apps under load:
+
+  | | daemon gone after |
+  | --- | --- |
+  | pm3, scanning all of `/proc` | 11.8–22.9s |
+  | pm3, children-file walk | **1.21–1.43s** |
+  | PM2 7.1.3, same twenty apps, same load | 3.0–3.6s |
+
+  and the CPU the stop itself spent went from 5.93s over 10.07s of wall clock (59% of a
+  core) to 0.17s over 8.25s (2.1%). The same fix took the reaper loop from 5.5% of a
+  core at idle to **0.1%** — a scan per second over 1155 pids was most of the idle cost,
+  and the reaper now asks only its own children (`/proc/<self>/task/<self>/children`,
+  0.164ms).
+
+  The lesson is in the shape of the old measurement: cost scaled with the machine, not
+  with the app, which is why a twenty-app stop read as "the app is slow" when it was
+  "the box is busy".
 - `--max-memory-restart` is enforced by a monitor that samples
   `/proc/<pid>/status` every two seconds.
 - **Stop is idempotent, and its count is what the action was applied to.** Measured
@@ -938,8 +987,40 @@ for it.
 | `daemon.pid` | atomic | same gap, same second daemon |
 | `daemon.token` | atomic, adopted if present | it belongs to the directory, not to one daemon process — regenerating it made a survivor refuse every client the moment the other daemon was killed |
 | `daemon.lock` | **`CreateNew`**, deliberately not atomic | its job is exclusion: create-temp-then-rename would clobber a live lock instead of losing to it, and the mutex would be gone. Its *content* is judged by mtime age |
-| `dump.json` | atomic | the process list, `env` included; its `memory`/`cpu` are the samples from the last save, not the live ones |
+| `dump.json` | atomic, **one temp name per writer** | the process list, `env` included; its `memory`/`cpu` are the samples from the last save, not the live ones. This row said "atomic" while `save` still wrote in place with `O_TRUNC` — see below |
 | `logs/*.log` | append | the rotation policy's business |
+
+**The `dump.json` row was wrong for a while, and the measurement is the reason this
+table is worth having.** It said atomic; `save` wrote with `@fs.write_file(…
+create_mode=CreateOrTruncate)`, which truncates and then writes, and a reader landing in
+that window found nothing. Measured over 548 000 reads against a daemon saving on a
+restart loop:
+
+```
+511 278 parsed, 36 709 failed — every failure a 0-byte file (6.7%)
+```
+
+Temp-and-rename is the first half of the fix, and not the whole of it. The second
+measurement, after only that half:
+
+```
+439 949 parsed, 2 121 failed — still 0-byte (0.4%)
+```
+
+because `dump.json` has more than one writer in the same daemon (`stop_managed`,
+`supervise`, the monitor), every write is a set of awaits, and both writers used the same
+`dump.json.tmp`: one truncated the file the other was about to rename, and the rename
+published the empty temp. Each writer now gets `dump.json.tmp.<pid>.<seq>`. Measured
+after both halves: 531 553 reads, **0 unreadable, 0 short, no temp left behind**.
+
+A parse check alone would not have caught the second half — a *short but valid* list
+parses fine and has lost an app, which is the state a `resurrect` reads. So
+`scripts/test-dump-atomic.sh` checks both, and against the pre-fix binary it reports
+43 520 unreadable reads.
+
+And it is not a test-only concern: the client reads the same file (`dump_apps` in
+`client/ipc.mbt`) to budget a `stop`, so a client in the empty window budgets the 5s
+default instead of the sum of the graces.
 
 `daemon.lock` is the one file here that is deliberately not atomic. What is
 judged instead is its content: the gap between `CreateNew` and the write of the

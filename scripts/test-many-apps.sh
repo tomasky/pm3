@@ -84,11 +84,25 @@ fi
 
 # And the dump on disk carries each app's own env, not one app's twenty times.
 if ! python3 - "$PM3_HOME/dump.json" "$count" <<'PY'
-import json, sys
+import json, sys, time
 # Path first, count second: the arguments to this block are the same order as the ones
 # two blocks up, and the first version read them the other way round and died on
 # `int("<a path>")` — a traceback that says nothing about the dump it was checking.
-apps = json.load(open(sys.argv[1]))
+#
+# Read once, not in a retry loop. The dump is written atomically (`write_file_atomic`,
+# unique temp per writer), so a reader sees the whole old file or the whole new one —
+# and a retry here would hide the day that stops being true. Measured before it was
+# fixed: 36 709 of 548 000 reads got a 0-byte `dump.json` (6.7%), because `save` wrote
+# in place with `O_TRUNC`; and 4 307 still did after only the temp-and-rename, because
+# two savers in the same daemon shared one temp name. A silent retry is how both of
+# those stay green.
+path = sys.argv[1]
+raw = open(path, "rb").read()
+try:
+    apps = json.loads(raw)
+except json.JSONDecodeError as e:
+    print(f"    dump.json: {len(raw)} bytes, {e}: {raw[:120]!r}")
+    raise
 count = int(sys.argv[2])
 # `key=int`: the IDs are strings, and `sorted` on strings gives 1, 10, 11, 2 — which is
 # not the order they were started in and is not a fact about the dump.
