@@ -536,3 +536,15 @@ test "an unstable crash loop still exhausts the budget" {
   assert_eq(app.unstable_restarts, 5)
   assert_false(app.should_restart(1))
 }
+
+///|
+/// The RSS reader asks the kernel and gets a number back.
+///
+/// Measured in the daemon: an app holding ~5MB answered `memory: 0` from the dump
+/// while `/proc/<pid>/status` said `VmRSS: 5376 kB` for the same pid. A zero sample
+/// is not a small process — it is a number that can never cross a limit, and a limit
+/// that is never crossed cannot be the reason for the restarts that were measured.
+async test "reading rss of a live process gives a positive number" {
+  let bytes = @daemon.read_rss_bytes(@daemon.pm3_getpid())
+  assert_true(bytes > 0L)
+}

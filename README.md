@@ -789,7 +789,7 @@ for it.
 | `daemon.pid` | atomic | same gap, same second daemon |
 | `daemon.token` | atomic, adopted if present | it belongs to the directory, not to one daemon process — regenerating it made a survivor refuse every client the moment the other daemon was killed |
 | `daemon.lock` | **`CreateNew`**, deliberately not atomic | its job is exclusion: create-temp-then-rename would clobber a live lock instead of losing to it, and the mutex would be gone. Its *content* is judged by mtime age |
-| `dump.json` | atomic | the process list, `env` included |
+| `dump.json` | atomic | the process list, `env` included; its `memory`/`cpu` are the samples from the last save, not the live ones |
 | `logs/*.log` | append | the rotation policy's business |
 
 `daemon.lock` is the one file here that is deliberately not atomic. What is
@@ -946,6 +946,31 @@ different thing from a gap that is silent.
 the writer, because the first version of that measurement used an app that wrote a
 fixed number of lines and then slept, and "no recovery line" was the test not
 writing anything to recover, not the daemon.
+
+A sample is not state, so it is not saved: `dump.json` carries `"memory":"0"` for
+an app holding 8.1mb, because a sample only reaches the file when something else
+saves the dump. The live number is the daemon's answer —
+`pm3 list --json` says `8466432` where the kernel says `VmRSS=8268kB`, and that is
+the one `max_memory_restart` compares against. Reading the dump to judge memory is
+reading a file nobody promised; the first version of `test-memory-restart.sh` did
+exactly that and reported the supervisor as blind.
+
+A restart the operator cannot explain is indistinguishable from a crash, so the
+memory limit names itself:
+
+    App [f1:0] memory 73.3mb over max_memory_restart 20.0mb, restarting
+
+Measured without that line, an app over a 20M limit restarted six times in twelve
+seconds and the log said only `Stopping app:f1 id:0` and
+`App [f1:0] exited with code [0] via signal [SIGINT]` — a clean exit, twice over,
+as if the app had chosen to stop. The next place anyone looks after that is the
+app's own log, where there is nothing, because the limit is the supervisor's.
+
+`scripts/test-memory-restart.sh` measures both halves, because only one of them can
+fail in an obvious way: an app over its 20M limit has to restart *and* the log has
+to name the number, and an app holding the same ~90MB under a 900M limit has to be
+left alone with a real sample (measured `94072832b`). A test that only watched the
+first would pass against a supervisor that restarts everything that has a limit.
 
 ## Limitations
 

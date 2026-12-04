@@ -376,6 +376,19 @@ pub async fn run_monitor_loop(
           if app.max_memory_restart > 0L &&
             app.memory > app.max_memory_restart &&
             app.status == @pm3.status_online {
+            // Said here, before the restart, because the restart itself is not
+            // evidence of anything: measured, an app over a 20M limit restarted six
+            // times in twelve seconds and the log said only
+            //
+            //     Stopping app:f1 id:0
+            //     App [f1:0] exited with code [0] via signal [SIGINT]
+            //
+            // — a clean exit, twice over, as if the app had chosen to stop. An
+            // operator reading that goes looking in the app's own log, where there
+            // is nothing, because the limit is ours and not the app's.
+            daemon_log(
+              "App [\{app.name}:\{app.pm_id}] memory \{@pm3.format_size_pm2(app.memory)} over max_memory_restart \{@pm3.format_size_pm2(app.max_memory_restart)}, restarting",
+            )
             restart_managed(group, state, managed)
           }
         }

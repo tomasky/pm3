@@ -87,13 +87,29 @@ done
 
 # A zero grace period means no grace: SIGKILL straight away. It must not wait out a
 # budget that was never asked for, and it must still stop the app.
+#
+# Both halves matter because they are two different no-waits. "Sent SIGKILL at once"
+# kills the app; "stopped waiting at once" leaves it running with nobody tracking it,
+# holding its port, restarted by nobody — an orphan, created by the escalation it
+# skipped rather than by a race. Measured: the daemon logs `sending SIGKILL to 2
+# remaining pids` at once and both pids are gone, so zero is the first.
+pid=$(grep -o '"pid":[0-9]*' "$PM3_HOME/dump.json" | head -1 | cut -d: -f2)
 ms=$(stop_seconds s0 0)
 [ -n "$ms" ] || fail "kill_timeout=0: no answer came back"
 echo "  kill_timeout=0ms → stop answered in ${ms}ms"
 [ "$ms" -le 2000 ] || fail "kill_timeout=0: stop took ${ms}ms, so zero still waited"
+if ! grep -q "sending SIGKILL" "$PM3_HOME/pm3.log"; then
+  fail "kill_timeout=0 sent no SIGKILL: zero skipped the escalation instead of shortening it"
+fi
+if [ -n "$pid" ] && [ "$pid" != "0" ] && kill -0 "$pid" 2>/dev/null; then
+  fail "kill_timeout=0 left pid $pid alive: stop reported success about a running app"
+fi
 
 left=$(app_count "$app")
 [ "${left:-0}" -eq 0 ] || fail "$left copy/copies of the stubborn app survived the stop"
+# And nothing orphaned behind it: a root-only SIGKILL misses the shell's children,
+# which are exactly what `pm3 doctor` exists to find.
+"$PM3" doctor >/dev/null 2>&1 || fail "doctor reports a problem after kill_timeout=0"
 status=$(status_of s0)
 [ "$status" = "stopped" ] || fail "s0 is '$status' after a stop that reported success"
 
