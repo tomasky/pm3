@@ -680,7 +680,7 @@ pm3 set logrotate:rotate_interval "0 3 * * *"
 | `compression_level` | `9` | gzip level, 1–9 (validated and stored; the built-in encoder writes at a fixed level) |
 | `date_format` | `YYYY-MM-DD_HH-mm-ss` | Timestamp tokens used in rotated names |
 | `worker_interval` | `30` | Seconds between size/prune passes (min 1) |
-| `rotate_interval` | `0 0 * * *` | Cron expression that forces a rotation |
+| `rotate_interval` | `0 0 * * *` | Cron expression that forces a rotation; 5 fields is the usual cron (minute hour dom month dow) and 6 adds seconds, so `0 * * * *` is hourly where `0 * * * * *` is every minute |
 | `tz` | system | Timezone for file names (`UTC+8`, `+05:30`, or an IANA name) |
 | `rotate_module` | `true` | Reserved; kept for `pm2-logrotate` compatibility |
 
@@ -1001,6 +1001,20 @@ time it did exactly what it had been told. Now:
     exit 0 listed:   restarts=0 unstable=0 status=stopped
     exit 3 unlisted: restarts=5 unstable=5 status=errored
     exit 0, no list: restarts=5
+
+The cron trigger is measured by waiting out a boundary, not by reading the policy
+back: a scheduler that never fires looks exactly like one with nothing due. Measured
+with `rotate_interval = "0 * * * * *"` and `max_size` far above anything the app
+writes, so a rotation in the window can only be the schedule:
+
+    rotated: r1-out__2026-12-03_23-24-00.log (28501 bytes)
+
+and the live log resumes afterwards, because a rotation that stops the pump is worse
+than none. The first version of that suite used `"0 * * * *"` and reported the
+scheduler as silent — it was measuring an *hourly* clock: five fields are the usual
+cron, six add seconds, and from 00:00:30 the next five-field fire is 3570s away
+against 30s for the six-field form. A factor of sixty in how often logs are rotated,
+from one character, so `pm3_test.mbt` now pins both forms against that same clock.
 
 `scripts/test-stop-exit-codes.sh` measures all three, because each is the others'
 false pass: only watching "listed is not restarted" passes against a supervisor that

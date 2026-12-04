@@ -1027,3 +1027,32 @@ test "merging a record keeps fields it does not know and replaces ones it does" 
     _ => abort("a non-object raw record was used as a base")
   }
 }
+
+///|
+/// The two forms a user writes for "every minute", and the hour between them.
+///
+/// `rotate_interval` takes 5 or 6 fields. `0 * * * *` is the usual cron and means
+/// *hourly* — from 00:00:30 the next fire is 01:00:00, 3570s away — while the 6-field
+/// `0 * * * * *` adds a seconds column and means every minute, 30s away. Measured both,
+/// because the difference is a factor of sixty in how often logs are rotated and the
+/// two expressions differ by one character.
+test "five fields and six fields are different clocks" {
+  let hourly = match @pm3.parse_cron("0 * * * *") {
+    Some(spec) => spec
+    None => abort("parse_cron rejected '0 * * * *'")
+  }
+  // 2024-01-01T00:00:30Z
+  let now = 1704067230L
+  match @pm3.next_cron_fire(hourly, now, 0) {
+    Some(next) => assert_eq(next - now, 3570L)
+    None => abort("'0 * * * *' never fires")
+  }
+  let minutely = match @pm3.parse_cron("0 * * * * *") {
+    Some(spec) => spec
+    None => abort("parse_cron rejected '0 * * * * *'")
+  }
+  match @pm3.next_cron_fire(minutely, now, 0) {
+    Some(next) => assert_eq(next - now, 30L)
+    None => abort("'0 * * * * *' never fires")
+  }
+}
