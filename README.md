@@ -848,6 +848,44 @@ When both day-of-month and day-of-week are restricted, the schedule fires if
   ```
 
   A kernel that refuses the flag is reported, not papered over.
+- **The grace period is paid only when the work refuses to leave, and it is paid per app,
+  in turn.** Measured, a daemonizing app's worker in two shapes, same `kill_timeout` of
+  1600ms:
+
+  | worker | `pm3 stop` |
+  | --- | --- |
+  | takes the graceful signal and exits | **48 ms** |
+  | ignores it (`sleep 300 &` from a non-interactive shell inherits SIGINT as ignored) | **1689 ms** — 1600ms grace, SIGKILL, then the reaping |
+
+  so the delay is not a fixed tax on every stop: it is what a process that will not leave
+  costs, and `kill_timeout` is the number that decides it. Twenty such apps:
+
+  ```
+  pm3 stop all   → 33 747ms, 20 graces paid
+  pm3 kill       → 33 517ms, 20 graces paid, worker processes left: 0
+  ```
+
+  95% of that is the grace itself — 20 × 1600ms against 20 × ~89ms of real work — because
+  the daemon stops the selected apps one at a time. Overlapping the graces would make it
+  ~3.4s; the current shape is the same one PM2 has, and PM2 answers in 3.0–3.6s only
+  because it leaves all twenty workers running (measured: `pm2 stop dz` answers `✓` and
+  the forked child stays alive). The knob that matters is `kill_timeout`, and it belongs
+  to the app.
+- **The reaper keeps up under load, and the window is short.** Measured while stopping 20
+  daemonizing apps: at most **1** zombie under the daemon at any sample, and at the moment
+  `stop all` returned, 1 — drained **211ms** later. A single stop returns with the worker
+  still a zombie (4 of 5 trials) and it is gone within 100–500ms, ie within one reaper
+  tick. Measured during a storm — 60 restarts of five daemonizing apps, 1006 samples at
+  50ms — the peak under the daemon was **1** zombie, 55 of the ~60 workers were reaped
+  (the rest were killed while still children of a live root, so never adopted), and no
+  worker script survived `pm3 kill`. A reaper that reaped nothing would have left sixty.
+- **A storm then a kill costs one grace per app, which is what "gone" means.** Measured:
+  60 restarts of five daemonizing apps, then `pm3 kill` → the daemon is gone after
+  **8589ms**, five workers all `Z`, none running. An earlier reading of this same run said
+  "4 workers survived" — it had sampled 4s after the kill, while the halt was still
+  paying its five graces in turn. The measurement was wrong about a shutdown that was
+  working; the suite waited for the daemon before counting workers, and the wait is
+  `apps * 2500ms + 10s`, not a fixed 10s.
 - **A multi-app stop waits for the work it asked for.** Measured, one daemonizing app
   costs 2178ms to stop — `kill_timeout` 1600ms, SIGKILL, then the reaping — so `pm3 stop
   all` over five of them is ~10.5s. The client's budget used to be `max(kill_timeout) +

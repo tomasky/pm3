@@ -132,9 +132,59 @@ for code in 42 7 3 1 99; do
 done
 echo "  exit codes survived the reaper: $(for c in 42 7 3 1 99; do printf '%s ' "$(field_of "e$c" exit_code)"; done)"
 
-"$PM3" doctor >/dev/null 2>&1 || fail "doctor reports a problem after the stops"
+# 4. Under a storm, which is the case a 1s tick could lose to: 12 restarts each of five
+#    daemonizing apps is 60 workers coming and going while the reaper wakes once a second.
+#    Measured, 1006 samples at 50ms: at most **1** zombie under the daemon at any sample,
+#    and no live worker script after the kill. The reap count is the assertion worth
+#    keeping: a reaper that reaped nothing would have left sixty. Measured reap totals
+#    were 55 and 60 of ~60 — not always sixty, because a worker that is still a child of
+#    its live root when the group signal reaches it is never adopted, and only adopted
+#    orphans are reaped. So the bound is 40, not 60, and it is a floor rather than a
+#    count of the storm.
+before_reaps=$(grep -c 'reaped orphan pid' "$PM3_HOME/pm3.log" || true)
+(
+  for _ in $(seq 1 12); do
+    for i in $(seq 1 "$apps"); do
+      timeout 30 "$PM3" restart "d$i" >/dev/null 2>&1
+    done
+  done
+) &
+storm=$!
+maxz=0
+while kill -0 "$storm" 2>/dev/null; do
+  z=$(zombies_of "$dpid")
+  [ "${z:-0}" -gt "$maxz" ] && maxz=$z
+  sleep 0.05
+done
+wait "$storm" 2>/dev/null || true
+sleep 2
+after_reaps=$(grep -c 'reaped orphan pid' "$PM3_HOME/pm3.log" || true)
+reaps=$((after_reaps - before_reaps))
+echo "  60 restarts of $apps daemonizing apps: max zombies under the daemon $maxz, reaped $reaps"
+[ "$maxz" -le 3 ] ||
+  fail "$maxz zombies piled up under the daemon during the storm: the reaper is losing to the restarts"
+[ "$reaps" -ge 40 ] ||
+  fail "only $reaps of ~60 workers were reaped: the rest are either leaked as zombies or were never adopted"
+
+"$PM3" doctor >/dev/null 2>&1 || fail "doctor reports a problem after the storm"
 "$PM3" kill >/dev/null 2>&1 || true
-wait_for_no_daemon || fail "pm3 kill left a daemon behind"
+# Wait for the daemon to be gone before counting workers, and wait the work's own bound:
+# the halt pays one grace per app in turn. Measured, five daemonizing apps that ignore the
+# signal take 8.6s to shut down — and the first version of this check sampled at 2s, found
+# four workers "survived", and was measuring a shutdown that was still in progress.
+wait_for_no_daemon $((apps * 2500 + 10000)) || fail "pm3 kill left a daemon behind"
+live_workers=0
+for i in $(seq 1 "$apps"); do
+  c=$(cat "$work/c$i.pid" 2>/dev/null)
+  if [ -n "$c" ]; then
+    ws=$(awk '/^State/{print $2}' "/proc/$c/status" 2>/dev/null || echo gone)
+    [ "$ws" = "gone" ] || [ "$ws" = "Z" ] || live_workers=$((live_workers + 1))
+  fi
+done
+echo "  after kill: $live_workers worker(s) still running"
+[ "$live_workers" = "0" ] ||
+  fail "$live_workers worker(s) survived pm3 kill after the storm"
+
 for i in $(seq 1 "$apps"); do kill -9 "$(cat "$work/c$i.pid" 2>/dev/null)" 2>/dev/null; done
 
 echo "OK: the daemon adopts its orphans, reaps them, and leaves every supervised exit code alone"
