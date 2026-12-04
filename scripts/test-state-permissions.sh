@@ -88,8 +88,14 @@ chmod +x "$rot"
 "$PM3" start "$rot" --name r1 >/dev/null 2>&1 || fail "could not start r1"
 wait_for_status r1 online || fail "r1 did not come online"
 "$PM3" reloadLogs >/dev/null 2>&1 || fail "could not rotate the logs"
-sleep 2
-gz=$(find "$PM3_HOME/logs" -name '*.gz' -print -quit)
+# Compression is queued in the daemon, so the `.gz` appears when the compress worker gets to
+# it, not when `reloadLogs` returns. Polled with a bound, not `sleep 2`: measured, the fixed
+# wait passes alone 3 of 3 and fails under the full suite's load — my wait was shorter than
+# the queue, which is the same mistake twice in this audit.
+gz_of() { find "$PM3_HOME/logs" -name '*.gz' -print -quit 2>/dev/null; }
+has_gz() { [ -n "$(gz_of)" ]; }
+wait_until 20000 has_gz || true
+gz=$(gz_of)
 [ -n "$gz" ] || fail "no compressed rotation was produced, so this proves nothing"
 [ "$(mode_of "$gz")" = "600" ] ||
   fail "compressed rotation $(basename "$gz") is $(mode_of "$gz"), expected 600"

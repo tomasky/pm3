@@ -304,6 +304,12 @@ they were made from were `0600` — the rule held for the file that is thrown aw
 and not for the one that survives. `scripts/test-state-permissions.sh` now walks
 both paths, because it only ever looked at the live files.
 
+That check first failed in the full suite and passed alone, 3 of 3, because it slept
+a fixed 2s after `reloadLogs` and then looked for the `.gz` — while compression is
+queued in the daemon, so under the suite's load the archive was not there yet and the
+mode read as empty. It polls with a bound now. The same mistake as the child count
+above, in the harness this time: a fixed wait against work that is queued.
+
 A rotated archive is written the same way: the bytes go to `<log>.log.gz.tmp` and
 the `.gz` name appears by rename, so a name on disk is never a promise about bytes
 that are still arriving. Measured before this: a daemon frozen mid-stream left a
@@ -879,6 +885,21 @@ When both day-of-month and day-of-week are restricted, the schedule fires if
   path is not in the cmdline afterwards and the count reads 0 while ten are running —
   measured, that is my own instrument being wrong about a working daemon twice in this
   audit. It reads the pids out of `pm3 list --json` and looks them up in `/proc`.
+- **The daemon's own restarts do not race a client's commands.** The per-app lock covers
+  two clients; the monitor's `max_memory_restart` and the supervisor's crash restart call
+  `restart_managed` from inside the app's own task and cooperate through `wants_stop()`, not
+  the lock. Measured: an app over 20M every monitor tick, with 3 clients interleaving 120
+  `stop`/`restart` commands → **at most one root process** at any 50ms sample, final
+  `status=stopped pid=0 alive=False`; a crash loop with 2 clients and 60 commands → one root,
+  final `status=errored(1) pid=0 desired=stopped`, which is the documented rule for a spent
+  budget.
+
+  Counting this is the part that took measuring: "children of the daemon" read **7** and
+  **11** for one app running one copy, because the app runs a pipeline
+  (`head -c 90000000 | tr …`) and a restart reparents those members to the daemon, which is
+  a subreaper. The same binaries read 1 at rest. The count is now the app's *root*
+  processes — children whose cmdline names the app's script. Measured against the pre-lock
+  build, that count is **7 for one app**: the suite has teeth for the bug the lock fixed.
 - **A long stop does not block the other clients.** `stop all` of twenty apps is ~1.8s of
   awaited work in a single-threaded async daemon, so the question is whether anything else
   gets served meanwhile. Measured during such a stop: 233 `ping`s, **min 0.4ms, p50 0.9ms,
