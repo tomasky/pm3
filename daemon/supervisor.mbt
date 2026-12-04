@@ -334,6 +334,10 @@ pub struct HaltPlan {
   /// `false` when `/proc` could not be read at all: the root is then all there is.
   known : Bool
   was_online : Bool
+  /// Set by `wait_stop` when the app outlived its grace and has to be escalated.
+  mut escalate : Bool
+  /// How many pids the escalation was sent to, for the log line.
+  mut killed : Int32
 }
 
 ///|
@@ -406,43 +410,33 @@ pub async fn begin_stop(state : DaemonState, managed : Managed) -> HaltPlan {
   // `stopped 1 process(es)` while the forked child kept running, and PM2 7.1.3
   // answers `✓` and leaks it the same way. The group is what survives.
   signal_group(state, app, signalled)
-  { managed, pid, members, known, was_online, }
+  { managed, pid, members, known, was_online, escalate: false, killed: 0, }
 }
 
 ///|
-/// Wait for the app to be gone, escalate on `deadline`, and record it stopped.
-///
-/// One deadline, not one per wait: measured, an app that ignores `SIGINT` with
-/// `kill_timeout = 10000` made `pm3 stop` take 20.3s, because the tree wait spent the
-/// whole budget and then the task wait was handed a fresh one. `kill_timeout` is the
-/// number the user wrote, and it has to be the number they get — and for a shared stop
-/// it is one number for the whole batch, since the graces started together.
-pub async fn finish_stop(
-  state : DaemonState,
-  plan : HaltPlan,
-  deadline : Int64,
-) -> Unit {
+/// Wait until `deadline` for the app to be gone. Answers whether it is, and sets
+/// `plan.escalate` when it is not — the escalation itself is `escalate_stop`, so that a
+/// batch of apps can be escalated together instead of one wait at a time.
+pub async fn wait_stop(plan : HaltPlan, deadline : Int64) -> Bool {
   let app = plan.managed.app
-  let was_online = plan.was_online
+  let has_group = app.group_id > 0 && plan.managed.app.group_start > 0L
   match plan.pid {
     // No root to signal. The group is the only handle left, and it has to be
     // carried through the same three steps the root gets — signal, wait, escalate
     // — or a worker that ignores `kill_signal` outlives the stop. Measured: this
     // arm signalled and returned, and a batch of `sleep 300` workers kept running
     // after `pm3 stop` answered `stopped 1 process(es)`.
-    None =>
-      if state.setsid_path.length() > 0 && app.group_id > 0 {
-        if !wait_group_gone(app, left_ms(deadline)) {
-          signal_group(state, app, sig_kill)
-          ignore(wait_group_gone(app, reap_grace_ms))
-          daemon_log(
-            "pid=\{app.group_id} msg=process group still alive after \{app.kill_timeout}ms, sent SIGKILL",
-          )
-        }
+    None => {
+      let gone = if has_group {
+        wait_group_gone(app, left_ms(deadline))
+      } else {
+        true
       }
-    Some(pid) => {
+      plan.escalate = !gone
+      gone
+    }
+    Some(_) => {
       let members = plan.members
-      let mut tree_size = if plan.known { members.length() } else { 1 }
       let gone = wait_members_gone(members, left_ms(deadline))
       // The group is waited for on its own account, because the tree wait cannot
       // stand in for it: with a daemonizing app the root is already gone, so
@@ -450,9 +444,7 @@ pub async fn finish_stop(
       // `kill_signal` — a background child of a non-interactive shell inherits
       // SIGINT as ignored — was never escalated to. Measured, that is exactly how
       // the group survived a `stop` that answered `stopped 1 process(es)`.
-      let mut group_left = state.setsid_path.length() > 0 &&
-        app.group_id > 0 &&
-        group_is_ours(app)
+      let mut group_left = has_group && group_is_ours(app)
       if group_left {
         group_left = !wait_group_gone(app, left_ms(deadline))
       }
@@ -484,77 +476,122 @@ pub async fn finish_stop(
           }
         }
       }
-      if !gone || !finished || group_left {
-        // Anything spawned between the snapshot and now is still ours to
-        // kill, even though the first pass did not see it.
-        let remaining = merge_trees(
-          members,
-          match snapshot_tree(pid) {
-            Some(more) => more
-            None => []
-          },
-        )
-        // An empty list means there was no `/proc` to snapshot at all: the
-        // root is the only thing that can be signalled. Otherwise the count
-        // reported is what actually still belonged to this app — members that
-        // exited during the grace period are not "remaining".
-        let killed = if remaining.length() == 0 {
-          send_signal(pid, sig_kill)
-          1
-        } else {
-          signal_members(remaining, sig_kill)
-        }
-        // The same group, at SIGKILL: a worker that ignored `kill_signal` is not
-        // in `remaining` when its root is already dead, and escalating only what
-        // the snapshot found is how a stop that had already lost the worker would
-        // lose it again.
-        signal_group(state, app, sig_kill)
-        tree_size = remaining.length()
-        daemon_log(
-          "Process with pid \{pid} still alive after \{app.kill_timeout}ms, sending SIGKILL to \{killed} remaining pids...",
-        )
-        if group_left {
-          signal_group(state, app, sig_kill)
-          ignore(wait_group_gone(app, reap_grace_ms))
-        }
-        if !finished {
-          match plan.managed.task {
-            None => ()
-            Some(task) =>
-              ignore(@async.with_timeout_opt(2000, () => task.wait())) catch {
-                _ => ()
-              }
-          }
-        }
-      }
-      if was_online {
-        daemon_log("pid=\{pid} msg=process tree killed (\{tree_size} pids)")
-      }
+      plan.escalate = !gone || !finished || group_left
+      !plan.escalate
     }
+  }
+}
+
+///|
+/// SIGKILL what outlived its grace: the tree as it is now, merged with the snapshot, and
+/// the group.
+///
+/// A separate step from `wait_stop` so a batch can escalate every app first and then wait
+/// once for the batch: measured, escalating and waiting one app at a time cost ~46ms per
+/// app — twenty apps that ignore `SIGINT` with `kill_timeout = 0` took **923ms** of
+/// nothing but that — while the killing itself is only a signal.
+pub async fn escalate_stop(state : DaemonState, plan : HaltPlan) -> Unit {
+  let app = plan.managed.app
+  let members = plan.members
+  match plan.pid {
+    None => signal_group(state, app, sig_kill)
+    Some(pid) => {
+      // Anything spawned between the snapshot and now is still ours to
+      // kill, even though the first pass did not see it.
+      let remaining = merge_trees(
+        members,
+        match snapshot_tree(pid) {
+          Some(more) => more
+          None => []
+        },
+      )
+      // An empty list means there was no `/proc` to snapshot at all: the
+      // root is the only thing that can be signalled. Otherwise the count
+      // reported is what actually still belonged to this app — members that
+      // exited during the grace period are not "remaining".
+      plan.killed = if remaining.length() == 0 {
+        send_signal(pid, sig_kill)
+        1
+      } else {
+        signal_members(remaining, sig_kill)
+      }
+      if plan.killed < remaining.length() {
+        plan.killed = remaining.length()
+      }
+      // The same group, at SIGKILL: a worker that ignored `kill_signal` is not
+      // in `remaining` when its root is already dead, and escalating only what
+      // the snapshot found is how a stop that had already lost the worker would
+      // lose it again.
+      signal_group(state, app, sig_kill)
+      daemon_log(
+        "Process with pid \{pid} still alive after \{app.kill_timeout}ms, sending SIGKILL to \{plan.killed} remaining pids...",
+      )
+    }
+  }
+}
+
+///|
+/// Wait for what was escalated to go, and record the app stopped.
+pub async fn finalize_stop(
+  state : DaemonState,
+  plan : HaltPlan,
+  reap_deadline : Int64,
+  save~ : Bool = true,
+) -> Unit {
+  let app = plan.managed.app
+  match plan.pid {
+    None => ()
+    Some(pid) =>
+      if plan.escalate {
+        if app.group_id > 0 && plan.managed.app.group_start > 0L {
+          ignore(wait_group_gone(app, left_ms(reap_deadline)))
+        }
+        match plan.managed.task {
+          None => ()
+          Some(task) =>
+            ignore(@async.with_timeout_opt(2000, () => task.wait())) catch {
+              _ => ()
+            }
+        }
+        if plan.was_online {
+          let tree_size = if plan.known { plan.members.length() } else { 1 }
+          daemon_log("pid=\{pid} msg=process tree killed (\{tree_size} pids)")
+        }
+      }
   }
   app.status = @pm3.status_stopped
   app.pid = 0
   app.pid_start = 0L
   plan.managed.proc = None
-  state.save()
+  if save {
+    state.save()
+  }
 }
 
 ///|
-/// Stop `managed` gracefully (`kill_signal`, then SIGKILL after
-/// `kill_timeout`) and wait for the supervisor to observe the exit.
+/// Stop `managed` gracefully (`kill_signal`, then SIGKILL after `kill_timeout`) and wait
+/// for the supervisor to observe the exit.
 pub async fn stop_managed(state : DaemonState, managed : Managed) -> Unit {
   let plan = begin_stop(state, managed)
-  finish_stop(state, plan, @async.now() + managed.app.kill_timeout.to_int64())
+  let deadline = @async.now() + managed.app.kill_timeout.to_int64()
+  if wait_stop(plan, deadline) {
+    finalize_stop(state, plan, deadline)
+  } else {
+    escalate_stop(state, plan)
+    finalize_stop(state, plan, @async.now() + reap_grace_ms.to_int64())
+  }
 }
 
 ///|
-/// Stop every app in `apps`, with the graces overlapping.
+/// Stop every app in `apps`, with the graces overlapping and the escalations overlapping.
 ///
 /// Every app is signalled first and only then waited for, against one deadline. Measured,
 /// the old shape — signal and wait, one app at a time — cost 1675ms per app, so twenty
 /// apps whose workers ignore the signal took 33 747ms; signalling all the groups at once
-/// and waiting drained eight of them in 276ms. The per-app bookkeeping still happens, in
-/// order, but it is ~89ms of work rather than 1675ms of waiting.
+/// and waiting drained eight of them in 276ms. The escalation is the same story one step
+/// later: escalating and waiting one app at a time cost ~46ms per app, twenty of them
+/// **923ms** of nothing but that. So the batch is signal all, wait all once, escalate all,
+/// wait all once.
 ///
 /// `kill_timeout` is still each app's own number: the batch's deadline is the largest one
 /// any app asked for, and an app with a smaller budget escalates sooner when the shared
@@ -575,9 +612,34 @@ pub async fn stop_all_managed(
   }
   // One deadline for the batch: the graces started together, so they end together.
   let deadline = @async.now() + budget.to_int64()
+  let escalating : Array[HaltPlan] = []
   for plan in plans {
-    finish_stop(state, plan, deadline)
+    if !wait_stop(plan, deadline) {
+      escalating.push(plan)
+    }
   }
+  for plan in escalating {
+    escalate_stop(state, plan)
+  }
+  let reap_deadline = @async.now() + reap_grace_ms.to_int64()
+  for plan in plans {
+    // `save=false`, then one write for the batch: every save is a temp file, a rename and
+    // a whole process list, and a stop of twenty apps was writing the same list twenty
+    // times. Measured, this loop with `kill_timeout = 0` took 245ms for twenty apps; the
+    // saves were most of it. One save is also all a reader needs: the batch is one state
+    // change.
+    finalize_stop(
+      state,
+      plan,
+      if plan.escalate {
+        reap_deadline
+      } else {
+        deadline
+      },
+      save=false,
+    )
+  }
+  state.save()
 }
 
 ///|
@@ -589,20 +651,7 @@ pub async fn restart_all_managed(
   state : DaemonState,
   apps : Array[Managed],
 ) -> Unit {
-  let plans : Array[HaltPlan] = []
-  for managed in apps {
-    plans.push(begin_stop(state, managed))
-  }
-  let mut budget = 0
-  for managed in apps {
-    if managed.app.kill_timeout > budget {
-      budget = managed.app.kill_timeout
-    }
-  }
-  let deadline = @async.now() + budget.to_int64()
-  for plan in plans {
-    finish_stop(state, plan, deadline)
-  }
+  stop_all_managed(state, apps)
   for managed in apps {
     // A manual restart resets the restart budget, like PM2.
     managed.app.restarts = 0

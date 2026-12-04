@@ -28,9 +28,11 @@ pub async fn delete_managed(DaemonState, Managed) -> Unit
 
 pub async fn dir_writable(String) -> Result[Unit, String]
 
-pub async fn find_daemons(String) -> Array[DaemonProc]
+pub async fn escalate_stop(DaemonState, HaltPlan) -> Unit
 
-pub async fn finish_stop(DaemonState, HaltPlan, Int64) -> Unit
+pub async fn finalize_stop(DaemonState, HaltPlan, Int64, save? : Bool) -> Unit
+
+pub async fn find_daemons(String) -> Array[DaemonProc]
 
 pub async fn group_is_ours(@pm3.App) -> Bool
 
@@ -130,6 +132,8 @@ pub async fn wait_group_gone(@pm3.App, Int32) -> Bool
 
 pub async fn wait_members_gone(Array[ProcStat], Int32) -> Bool
 
+pub async fn wait_stop(HaltPlan, Int64) -> Bool
+
 pub async fn which(String) -> String?
 
 pub async fn which_runtime(String) -> String?
@@ -198,6 +202,8 @@ pub struct HaltPlan {
   members : Array[ProcStat]
   known : Bool
   was_online : Bool
+  mut escalate : Bool
+  mut killed : Int32
 }
 
 pub struct LogSink {

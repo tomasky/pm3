@@ -891,9 +891,18 @@ When both day-of-month and day-of-week are restricted, the schedule fires if
   | 8 | 13 856ms | 2083ms |
   | 20 | 34 640ms | **2652ms** |
 
-  and `pm3 kill` over twenty of them: **33 517ms → 2607ms**, with no app process left
+  and `pm3 kill` over twenty of them: **33 517ms → 2020–2596ms**, with no app process left
   either way. `restart all` takes the same shape — signal every app, wait once, then
   bring each back.
+
+  The escalation overlaps for the same reason, one step later. Measured with
+  `kill_timeout = 0` so there is no grace to confound it, twenty apps that ignore `SIGINT`:
+  escalating and waiting one app at a time cost **923ms** of nothing but that (~46ms per
+  app — a pooled `wait_group_gone` at 50ms a poll, and a `state.save` each). Now it is
+  signal all, wait all once, escalate all, wait all once, and **one** save for the batch —
+  the same twenty app's `stop all` went from 2155–2222ms to **1848–1984ms**, which is the
+  grace (1600ms) plus ~300ms of bookkeeping. The remaining cost is the number the user
+  wrote, and there is nothing left to overlap.
 
   The one deadline for the batch is the largest `kill_timeout` any app asked for, and an
   app with a smaller budget still escalates sooner, because it is handed what is left of
