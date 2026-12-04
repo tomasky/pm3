@@ -14,6 +14,8 @@
 #include <signal.h>
 #include <stdint.h>
 #include <string.h>
+#include <sys/prctl.h>
+#include <sys/wait.h>
 #include <sys/utsname.h>
 #include <time.h>
 #include <unistd.h>
@@ -44,6 +46,41 @@ int32_t pm3_setsid(void) {
 MOONBIT_FFI_EXPORT
 int32_t pm3_getpid(void) {
   return (int32_t)getpid();
+}
+
+/*
+ * Become the subreaper for this process tree: a process that loses its parent
+ * underneath us is reparented to us instead of to pid 1. That is what makes an
+ * app's orphans visible — measured, a worker whose root exited came back with
+ * `ppid == <our pid>` — and it is also what makes them our job to reap.
+ *
+ * Refuses on a kernel without `PR_SET_CHILD_SUBREAPER`, which answers `EINVAL`;
+ * the caller reports the mode rather than pretending.
+ */
+MOONBIT_FFI_EXPORT
+int32_t pm3_prctl_set_child_subreaper(void) {
+  return (int32_t)prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0);
+}
+
+/*
+ * Reap one child, by pid, without blocking. `waitpid(-1, …)` would also collect
+ * the exit status of a process a supervisor is waiting for — measured: a blind
+ * reaper took a child that exited 42, and its waiter was left with `ECHILD`.
+ * A pid is only ever reaped here after `/proc` said that pid is our zombie and
+ * that no supervisor owns it.
+ *
+ * Answers 1 when it reaped, 0 when the pid is not reapable (or not ours), -1 on
+ * other errors.
+ */
+MOONBIT_FFI_EXPORT
+int32_t pm3_reap_pid(int32_t pid) {
+  int status;
+  pid_t ret = waitpid((pid_t)pid, &status, WNOHANG);
+  if (ret == (pid_t)pid)
+    return 1;
+  if (ret == 0)
+    return 0;
+  return -1;
 }
 
 MOONBIT_FFI_EXPORT

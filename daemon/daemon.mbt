@@ -934,6 +934,20 @@ pub async fn run_daemon() -> Unit {
     Some(path) => path
     None => ""
   }
+  // Adopt the orphans of apps: a process that loses its parent under this daemon is
+  // reparented here instead of to pid 1. Measured, that is what makes an app's
+  // forked worker come back as this process's child — and therefore what makes it
+  // reapable. When pm3 is pid 1 in a container the kernel would do this anyway, and
+  // then nobody else reaps; this is the same obligation taken whether or not pm3 is
+  // pid 1, which is also what lets the suite measure it off pid 1.
+  let subreaper = pm3_prctl_set_child_subreaper()
+  daemon_log(
+    if subreaper == 0 {
+      "Orphan reaping     : subreaper, orphans are adopted and reaped by this daemon"
+    } else {
+      "Orphan reaping     : none (kernel refused PR_SET_CHILD_SUBREAPER); orphans go to pid 1 and are never reaped"
+    },
+  )
   daemon_log(
     if state.setsid_path.length() > 0 {
       "Process groups     : \{state.setsid_path} (a stop can reach a forked child)"
@@ -1003,6 +1017,9 @@ pub async fn run_daemon() -> Unit {
       worker_loop(state, "process monitoring", () => {
         run_monitor_loop(group, state)
       })
+    })
+    group.spawn_bg(() => {
+      worker_loop(state, "orphan reaping", () => run_reaper_loop(state))
     })
     group.spawn_bg(() => accept_loop(group, state, server))
     // The accept loop flips `running` when `pm3 kill` arrives.

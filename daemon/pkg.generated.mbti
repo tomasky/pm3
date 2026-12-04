@@ -56,6 +56,10 @@ pub fn pm3_pagesize() -> Int32
 
 pub fn pm3_pid_alive(Int32) -> Int32
 
+pub fn pm3_prctl_set_child_subreaper() -> Int32
+
+pub fn pm3_reap_pid(Int32) -> Int32
+
 pub fn pm3_reopen_stderr(Bytes) -> Unit
 
 pub fn pm3_set_process_title(Bytes) -> Unit
@@ -67,6 +71,8 @@ pub fn pm3_uname_machine() -> Int32
 pub async fn read_cpu_ticks(Int32) -> Int64
 
 pub async fn read_rss_bytes(Int32) -> Int64
+
+pub async fn reap_orphans(DaemonState) -> Int32
 
 pub async fn resolve_script(String, String) -> String?
 
@@ -85,6 +91,8 @@ pub async fn run_daemon() -> Unit
 pub async fn run_logrotate_loop(DaemonState) -> Unit
 
 pub async fn run_monitor_loop(@async.TaskGroup[Unit], DaemonState) -> Unit
+
+pub async fn run_reaper_loop(DaemonState) -> Unit
 
 pub fn send_signal(Int32, Int32) -> Unit
 

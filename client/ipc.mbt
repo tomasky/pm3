@@ -509,23 +509,48 @@ fn call_budget_ms(request : @pm3.Request, apps : Array[@pm3.App]) -> Int32 {
   if request.cmd != @pm3.cmd_stop && request.cmd != @pm3.cmd_restart {
     return default_call_timeout_ms
   }
-  let named = if request.args.length() > 0 {
+  // The same selection the daemon will make (`select_lifecycle_apps`): no name and
+  // `all` are every app, a number is a `pm_id`, a name is one app, and anything else
+  // may be a namespace. Measured, this function used to match `all` as an app name,
+  // found nothing, and fell back to the 5s default — so `pm3 stop all` over five
+  // daemonizing apps reported
+  //
+  //     pm3: the daemon ... accepted the connection and never answered
+  //
+  // at 11.6s about a daemon that was still stopping them exactly as asked.
+  //
+  // Summed, not maximised: the daemon stops the selected apps one at a time and each
+  // one gets its own grace before its own escalation. Measured, one daemonizing app
+  // costs 2178ms — `kill_timeout` 1600ms, SIGKILL, then the reaping — so five of them
+  // is not five times the *maximum* of anything, it is the sum.
+  let target = if request.args.length() > 0 {
     Some(request.args[0])
   } else {
     None
   }
-  let mut worst = 0
+  let mut matched = 0
+  let mut total = 0
   for app in apps {
-    let applies = match named {
-      Some(name) => app.name == name || app.pm_id.to_string() == name
-      // No name is every app, and the daemon stops them in turn.
+    let applies = match target {
       None => true
+      Some(name) =>
+        name == "all" ||
+        app.name == name ||
+        app.pm_id.to_string() == name ||
+        app.app_namespace == name
     }
-    if applies && app.kill_timeout > worst {
-      worst = app.kill_timeout
+    if applies {
+      matched = matched + 1
+      total = total + app.kill_timeout + halt_grace_ms
     }
   }
-  worst + halt_grace_ms
+  if matched == 0 {
+    // Nothing was selected — an unknown name, or an empty table. The answer is a
+    // refusal that arrives at once, so the default is generous rather than wrong.
+    default_call_timeout_ms
+  } else {
+    total
+  }
 }
 
 ///|

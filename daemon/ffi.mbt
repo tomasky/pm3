@@ -126,3 +126,24 @@ pub fn send_signal(pid : Int32, sig : Int32) -> Unit {
     ignore(pm3_kill(pid, sig))
   }
 }
+
+///|
+/// Become the subreaper for this process tree: a process that loses its parent under
+/// this daemon is reparented here rather than to pid 1.
+///
+/// Measured: a worker whose root exited came back with `ppid` equal to the
+/// subreaper's pid. That matters twice — it is what makes an app's orphans visible
+/// at all, and it is what makes them ours to reap. A non-zero answer means the
+/// kernel refused (`EINVAL` on a kernel without the flag), and the daemon reports
+/// the mode instead of pretending.
+pub extern "C" fn pm3_prctl_set_child_subreaper() -> Int32 = "pm3_prctl_set_child_subreaper"
+
+///|
+/// Reap one child by pid, without blocking. Answers `1` when it reaped, `0` when
+/// that pid is not reapable, `-1` on other errors.
+///
+/// By pid and not `-1`: measured, a blind `waitpid(-1, WNOHANG)` collected a child
+/// that exited 42 and left its own waiter with `ECHILD`, which in the daemon means a
+/// supervisor reports a crash it never saw. This is only called for a pid `/proc`
+/// says is our zombie and no supervisor owns.
+pub extern "C" fn pm3_reap_pid(pid : Int32) -> Int32 = "pm3_reap_pid"

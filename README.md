@@ -820,6 +820,49 @@ When both day-of-month and day-of-week are restricted, the schedule fires if
   a fallback nobody can see is how "stop did nothing" reads as "stop succeeded". And a
   program that calls `setsid()` itself escapes the group; holding that needs cgroups,
   which pm3 does not use.
+- **The daemon adopts its orphans, and reaps them.** An app's forked worker outlives its
+  root, and after a stop kills the group what is left is a pid nobody waits for. When the
+  daemon is not pid 1 the kernel reparents it to pid 1, which is not pm3's problem; when
+  the daemon *is* pid 1 — a container, which is how this is deployed — it reparents to the
+  daemon and an unreaped child stays in the process table until the daemon dies. Measured
+  before this, stopping five daemonizing apps:
+
+  ```
+  zombies before: total=1059 pid1=1059
+  zombies after:  total=1063 pid1=1063      delta: 4, all of them pid 1's
+  ```
+
+  So the daemon makes itself a subreaper (`prctl(PR_SET_CHILD_SUBREAPER, 1)` — measured,
+  the worker's `ppid` then became the subreaper's pid) and reaps **by pid**. By pid and
+  never `waitpid(-1)`: measured, a blind reaper collected a child that exited 42 and left
+  its own waiter with `ECHILD`, which in the daemon is a supervisor reporting a crash it
+  never saw. Only a pid `/proc` says is *our* zombie and *no supervisor owns* is reaped.
+
+  Measured after: the same five apps, the count flat at 1085 for eight seconds, zero
+  zombies under the daemon, five `reaped orphan pid` lines, and five apps that exit with
+  `42 7 3 1 99` still reporting exactly those codes — the half that would catch a reaper
+  that took what it should not. The mode is logged at load and shown by `pm3 doctor`:
+
+  ```
+  Orphan reaping     : subreaper, orphans are adopted and reaped by this daemon
+  ```
+
+  A kernel that refuses the flag is reported, not papered over.
+- **A multi-app stop waits for the work it asked for.** Measured, one daemonizing app
+  costs 2178ms to stop — `kill_timeout` 1600ms, SIGKILL, then the reaping — so `pm3 stop
+  all` over five of them is ~10.5s. The client's budget used to be `max(kill_timeout) +
+  slack`, and it matched the literal name `all` as an app name, found nothing, and fell
+  back to 5s:
+
+  ```
+  pm3 stop all → exit=1 in 11641ms: pm3: the daemon ... accepted the connection and never
+                 answered; not starting a second one
+  ```
+
+  at a daemon that was stopping apps exactly as asked. The budget is now the **sum** over
+  the apps the daemon will select (`all`, a `pm_id`, a name, or a namespace — the same
+  selection `select_lifecycle_apps` makes), and the same command answers `stopped 5
+  process(es)` with exit 0 in 10516ms.
 - `--max-memory-restart` is enforced by a monitor that samples
   `/proc/<pid>/status` every two seconds.
 - **Stop is idempotent, and its count is what the action was applied to.** Measured

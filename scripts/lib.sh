@@ -75,6 +75,20 @@ zombie_count() {
     wc -l | tr -d ' ' || true
 }
 
+# One field of one app's record, read from `pm3 list --json` and not from the printed
+# table: the table cuts names at 38 characters and has no `exit_code` column, so a field
+# read there is a field that is not there.
+field_of() {
+  "$PM3" list --json 2>/dev/null |
+    python3 -c '
+import json, sys
+for a in json.load(sys.stdin):
+    if a.get("name") == sys.argv[1]:
+        print(a.get(sys.argv[2]))
+        break
+' "$1" "$2"
+}
+
 # The status column for an app, or empty when it is not in the table.
 status_of() {
   "$PM3" list 2>/dev/null | grep " $1 " |

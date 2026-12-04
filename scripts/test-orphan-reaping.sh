@@ -1,0 +1,140 @@
+#!/usr/bin/env bash
+#
+# End-to-end check on the daemon reaping the orphans it adopts.
+#
+# An app that forks a worker and lets its root exit leaves a pid nobody waits for. When
+# the daemon is not pid 1 the kernel reparents it to pid 1, which is not pm3's problem;
+# when the daemon *is* pid 1 — a container, which is how this is deployed — it reparents
+# to the daemon, and an unreaped child is a process table entry that stays until the
+# daemon dies.
+#
+# Measured before this, five daemonizing apps stopped:
+#
+#   zombies before: total=1059 pid1=1059
+#   zombies after:  total=1063 pid1=1063
+#   delta: total=4 pid1=4
+#
+# Four zombies per five apps, all of them pid 1's — and in a container those are pm3's,
+# forever, with `pm3 doctor` reporting clean throughout.
+#
+# The mechanism was measured before any code was written, and it is two facts, not one:
+#
+#   prctl(PR_SET_CHILD_SUBREAPER, 1) = 0   and the worker's ppid became the subreaper's
+#                                          pid: adoption works
+#   waitpid(-1, WNOHANG) → pid=758576 status=42
+#                                          and the child a supervisor wanted was gone:
+#                                          its wait gets ECHILD, which in the daemon is a
+#                                          crash report about a clean exit
+#
+# So the daemon is a subreaper, and reaps **by pid**, only for a pid `/proc` says is its
+# own zombie and no supervisor owns. Both halves are measured here, because the second is
+# the first's false pass: a reaper that took every zombie would close this leak and show
+# up as wrong exit codes, which the second half of this suite watches.
+#
+# Usage: scripts/test-orphan-reaping.sh [path-to-pm3]
+
+set -uo pipefail
+
+cd "$(dirname "$0")/.." || exit 1
+
+PM3=${1:-_build/native/release/build/cmd/pm3/pm3.exe}
+
+work=$(mktemp -d)
+export PM3_HOME="$work/home"
+trap 'pkill -9 -f "God Daemon ($PM3_HOME)" 2>/dev/null || true; pkill -9 -f "$work" 2>/dev/null || true; rm -rf "$work"' EXIT
+
+# shellcheck source=scripts/lib.sh
+. "$(dirname "$0")/lib.sh"
+
+apps=5
+fail() {
+  echo "FAIL: $*" >&2
+  echo "--- pm3.log tail ---" >&2
+  tail -8 "$PM3_HOME/pm3.log" >&2 || true
+  exit 1
+}
+
+# Zombies are counted by `/proc`, which is the only place that distinguishes "exited and
+# never reaped" from "running". `kill -0` answers yes for both, and that is the bug that
+# made a dead daemon measure as alive earlier in this audit.
+# shellcheck disable=SC2009  # `pgrep` is exactly what cannot answer this: it reports a
+# zombie as a running process.
+zombies() { ps -eo stat= 2>/dev/null | grep -c '^Z' || true; }
+zombies_of() { zombie_count "$1"; }
+
+require_pm3
+mkdir -p "$PM3_HOME"
+
+# 1. The daemon says which mode it is in, because the fallback is otherwise invisible.
+"$PM3" list >/dev/null 2>&1 || fail "could not talk a daemon into starting"
+grep -q "Orphan reaping" "$PM3_HOME/pm3.log" ||
+  fail "pm3.log does not say whether orphans are reaped: a leak and a fixed daemon would look the same"
+grep -q "Orphan reaping     : subreaper" "$PM3_HOME/pm3.log" ||
+  fail "the daemon is not a subreaper: $(grep 'Orphan reaping' "$PM3_HOME/pm3.log" | tail -1)"
+echo "daemon is a subreaper"
+
+# 2. Five daemonizing apps, stopped: the zombie count must not move.
+for i in $(seq 1 "$apps"); do
+  cat >"$work/d$i.sh" <<'EOS'
+#!/bin/sh
+sleep 300 &
+echo $! >"$MARK"
+exec sleep 1
+EOS
+  chmod +x "$work/d$i.sh"
+  # `--env` and not an exported variable: the app inherits the environment the *daemon*
+  # was started with, and this suite started the daemon before `MARK` existed. Measured,
+  # the app then wrote its worker's pid nowhere and `-s` said the fork never happened.
+  "$PM3" start "$work/d$i.sh" --name "d$i" --no-autorestart \
+    --env "MARK=$work/c$i.pid" >/dev/null 2>&1 || fail "could not start d$i"
+done
+sleep 3
+for i in $(seq 1 "$apps"); do
+  [ -s "$work/c$i.pid" ] || fail "d$i never forked a worker, so there is nothing to orphan"
+done
+# The baseline is taken *after* the apps are up, not before they were started: the
+# first version measured before the launch, and the five app roots' own exits were then
+# read as five leaked workers. A baseline that predates the work cannot say what the
+# work cost.
+dpid=$(cat "$PM3_HOME/daemon.pid" 2>/dev/null)
+before=$(zombies)
+echo "  $apps daemonizing apps forked and running; zombies before stop: $before"
+
+"$PM3" stop all >/dev/null 2>&1 || fail "pm3 stop all failed"
+# The reaper wakes once a second; two gives it the tick it needs.
+sleep 3
+after=$(zombies)
+under_daemon=$(zombies_of "$dpid")
+echo "  zombies after stop: $after (delta $((after - before))), under the daemon: $under_daemon"
+[ "${under_daemon:-0}" = "0" ] ||
+  fail "the daemon holds $under_daemon unreaped zombie children: it adopted them and never waited"
+[ $((after - before)) -le 1 ] ||
+  fail "$((after - before)) zombies appeared from stopping $apps daemonizing apps: the daemon adopted the workers and did not reap them"
+grep -q "reaped orphan pid" "$PM3_HOME/pm3.log" ||
+  fail "no orphan was reaped at all: the leak is being avoided rather than fixed, and the count above proves nothing"
+echo "  reaped: $(grep -c 'reaped orphan pid' "$PM3_HOME/pm3.log")"
+
+# 3. The reaper must not take a child a supervisor is waiting for. Five apps exit with
+#    their own codes; every one has to come back as itself, both in the log and in the
+#    table. A reaper that reaped everything would show missing or zeroed codes here.
+for code in 42 7 3 1 99; do
+  printf '#!/bin/sh\nexit %s\n' "$code" >"$work/e$code.sh"
+  chmod +x "$work/e$code.sh"
+  "$PM3" start "$work/e$code.sh" --name "e$code" --no-autorestart >/dev/null 2>&1 ||
+    fail "could not start e$code"
+done
+wait_for_status e99 errored 10000 || fail "an app that exits did not land in errored"
+sleep 1
+for code in 42 7 3 1 99; do
+  got=$(field_of "e$code" exit_code)
+  [ "$got" = "$code" ] ||
+    fail "e$code reported exit_code=$got, not $code: the reaper took a child the supervisor was waiting for"
+done
+echo "  exit codes survived the reaper: $(for c in 42 7 3 1 99; do printf '%s ' "$(field_of "e$c" exit_code)"; done)"
+
+"$PM3" doctor >/dev/null 2>&1 || fail "doctor reports a problem after the stops"
+"$PM3" kill >/dev/null 2>&1 || true
+wait_for_no_daemon || fail "pm3 kill left a daemon behind"
+for i in $(seq 1 "$apps"); do kill -9 "$(cat "$work/c$i.pid" 2>/dev/null)" 2>/dev/null; done
+
+echo "OK: the daemon adopts its orphans, reaps them, and leaves every supervised exit code alone"
