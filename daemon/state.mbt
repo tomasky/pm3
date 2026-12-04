@@ -51,6 +51,26 @@ pub struct DaemonState {
   /// dump reloaded after every app was deleted starts at `0` again — and a stale
   /// record there would attach a stranger's fields to a new app.
   raw_apps : Map[Int32, Json]
+  /// Where `setsid(1)` is, or `""` when the machine does not have one.
+  ///
+  /// A program that daemonizes — forks a worker and lets the root exit — puts
+  /// that worker outside every tree pm3 can walk: the root is gone, so
+  /// `snapshot_tree` finds nothing, and the worker is reparented to pid 1.
+  /// Measured, the same leak in PM2 7.1.3: `pm2 stop dz` answers ✓ and the
+  /// forked child keeps running.
+  ///
+  /// Spawning the app through `setsid(1)` gives it its own session and process
+  /// group, and the group id outlives the root — measured, `kill -TERM --
+  /// -<pgid>` reaches a worker whose root exited and was reparented to pid 1.
+  /// `setsid` execs in place here because the daemon is a session leader and the
+  /// child is therefore not a group leader, so the pid pm3 records stays the
+  /// app's own pid. A real daemon that calls `setsid()` itself still escapes
+  /// this; only cgroups would hold that, and saying otherwise would be the kind
+  /// of quiet claim this tree keeps having to take back.
+  ///
+  /// Empty means the old behaviour, and `pm3 doctor` says which it is — a
+  /// fallback nobody can see is how a stop that does nothing looks like a stop.
+  mut setsid_path : String
   /// Connections being served right now. `accept_loop` uses it to cap how many
   /// a local process can hold open: every one of them costs a descriptor and up
   /// to `max_request_bytes` of buffer, and without a cap a client that opens
@@ -76,6 +96,7 @@ pub fn DaemonState::new(
     port: 0,
     token: "",
     raw_apps: Map([]),
+    setsid_path: "",
     conns: 0,
   }
 }

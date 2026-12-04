@@ -83,6 +83,20 @@ pub(all) struct App {
   /// which is the bug PM2's stale `_tree_pids` caused. `0` means "unknown",
   /// and an unknown pid is never signalled.
   mut pid_start : Int64
+  /// The process group the app leads, or `0` when it does not lead one.
+  ///
+  /// Launched through `setsid`, an app gets its own session and group, whose id is
+  /// the app's pid at launch. That id is kept apart from `pid` on purpose:
+  /// `mark_exited` clears `pid` when the root dies, and a program that daemonizes
+  /// is exactly the case where the root dies first and the group is all that is
+  /// left to signal. Measured, sharing that field lost the group id at the moment
+  /// it mattered and the stop answered `stopped 1 process(es)` about a worker that
+  /// kept running.
+  mut group_id : Int32
+  /// The kernel's `starttime` for the group leader (`group_id`). A group id is a
+  /// pid, so it can be recycled into a stranger's session; nothing is signalled
+  /// unless a live member of the group started no earlier than this.
+  mut group_start : Int64
   mut restarts : Int32
   mut unstable_restarts : Int32
   mut created_at : Int64
@@ -255,6 +269,8 @@ pub fn App::new(name : String, script : String, args : Array[String]) -> App {
     desired_state: status_stopped,
     pid: 0,
     pid_start: 0L,
+    group_id: 0,
+    group_start: 0L,
     restarts: 0,
     unstable_restarts: 0,
     created_at: now,

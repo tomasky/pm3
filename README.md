@@ -113,7 +113,8 @@ binary and reports which one broke; each script still takes a binary path and
 runs on its own while working on it. The suites are the things no in-process
 assertion can see: two clients racing to start a daemon, `doctor --fix` ending
 the orphan's processes, a flood of connections against the daemon's memory cap,
-and the state directory handing the token only to its owner.
+and the state directory handing the token only to its owner, and an app that forks a
+worker and lets its root exit still being stopped by `pm3 stop`.
 
 They share `scripts/lib.sh`. Its `wait_until` is what keeps them honest: a fixed
 `sleep 1` after an action is wrong in both directions at once — too slow on an
@@ -427,6 +428,22 @@ in the list, the way `pm2 start all` does.
 | `pm3 doctor [--fix] [--json]` | Report daemons that belong to this home but are not the one `daemon.pid` names |
 | `pm3 kill` | Stop the daemon (and its processes) |
 | `pm3 version` | Print the version |
+
+### What `pm3 doctor` reports
+
+The daemon and its two files (`daemon.pid`, `daemon.port`), the token, `dump.json`, the
+state and log directories, a leftover start lock, and **the process-group mode**:
+
+```
+│ process groups │ ok    │ /usr/bin/setsid; a stop reaches a forked child         │
+│ process groups │ warn  │ no setsid; a stop cannot reach a child the app forked and orphaned │
+```
+
+That last one is not about this home, it is a fact about the machine, and it is the one
+line that says whether a `stop` on a daemonizing app can do what it reports. Measured,
+without it a stop answers `stopped 1 process(es)` and the forked worker keeps the port —
+which is why the mode is printed at load time too, and not left as a fallback nobody can
+see.
 
 ### Names, and what the table shows
 
@@ -780,6 +797,29 @@ When both day-of-month and day-of-week are restricted, the schedule fires if
   `--no-autorestart` was given, the exit code is listed in
   `--stop-exit-codes`, or the restart budget (`--max-restarts`) is exhausted.
 - A run shorter than `--min-uptime` increments the *unstable restarts* counter.
+- **An app that daemonizes is still stopped by `pm3 stop`.** A program that forks a
+  worker and lets its root exit puts that worker outside every tree pm3 can walk — the
+  root is gone, so `snapshot_tree` finds nothing, and the worker is reparented to pid 1.
+  Measured, on both pm3 and PM2 7.1.3:
+
+  ```
+  pm3 stop dz   → stopped 1 process(es)        pm2 stop dz → [PM2] [dz](0) ✓
+  after stop:   worker STILL ALIVE (ppid=1)    after stop: worker STILL ALIVE (ppid=1)
+  ```
+
+  So pm3 spawns each app through `setsid(1)` when the machine has one: the app leads its
+  own session and process group, the group id survives its root, and `stop` signals
+  `kill(-pgid)` — which reaches a worker that is already reparented to pid 1 (measured,
+  `state=S` → `Z`). The app's own pid is unaffected, because `setsid` execs in place
+  when the caller is not a group leader (measured: `pid=pgid=sid`), so `pm3 list` and
+  `pm3 describe` still name the real process. A worker that ignores the graceful signal
+  is escalated on the group, on the same one `kill_timeout` budget.
+
+  Two limits are worth stating rather than implying. Without `setsid` on the machine the
+  old behaviour stands, and the daemon's log and `pm3 doctor` say which mode is in use —
+  a fallback nobody can see is how "stop did nothing" reads as "stop succeeded". And a
+  program that calls `setsid()` itself escapes the group; holding that needs cgroups,
+  which pm3 does not use.
 - `--max-memory-restart` is enforced by a monitor that samples
   `/proc/<pid>/status` every two seconds.
 - **Stop is idempotent, and its count is what the action was applied to.** Measured

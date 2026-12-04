@@ -28,6 +28,8 @@ pub async fn dir_writable(String) -> Result[Unit, String]
 
 pub async fn find_daemons(String) -> Array[DaemonProc]
 
+pub async fn group_is_ours(@pm3.App) -> Bool
+
 pub async fn halt_managed(DaemonState, Managed) -> Unit
 
 pub async fn kill_tree(Int32, Int32) -> Int32
@@ -108,6 +110,8 @@ pub async fn stop_managed(DaemonState, Managed) -> Unit
 
 pub async fn sweep_compress_temps(DaemonState) -> Unit
 
+pub async fn wait_group_gone(@pm3.App, Int32) -> Bool
+
 pub async fn wait_members_gone(Array[ProcStat], Int32) -> Bool
 
 pub async fn which(String) -> String?
@@ -159,6 +163,7 @@ pub struct DaemonState {
   mut port : Int32
   mut token : String
   raw_apps : Map[Int32, @json.Json]
+  mut setsid_path : String
   mut conns : Int32
 }
 pub fn DaemonState::add(Self, @pm3.App) -> Managed
@@ -214,6 +219,8 @@ pub(all) struct ProcStat {
   ppid : Int32
   state : Char
   start : Int64
+  pgrp : Int32
+  session : Int32
 }
 pub fn ProcStat::equal(Self, Self) -> Bool
 pub fn ProcStat::not_equal(Self, Self) -> Bool

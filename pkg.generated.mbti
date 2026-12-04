@@ -327,6 +327,8 @@ pub(all) struct App {
   mut desired_state : String
   mut pid : Int32
   mut pid_start : Int64
+  mut group_id : Int32
+  mut group_start : Int64
   mut restarts : Int32
   mut unstable_restarts : Int32
   mut created_at : Int64

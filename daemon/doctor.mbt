@@ -467,5 +467,32 @@ pub async fn run_checks(home : String, survivor : Int32?) -> Array[Check] {
   } else {
     checks.push({ name: "start lock", state: Ok, detail: "free", })
   }
+  // Whether a stop can reach a process the app forked and orphaned on purpose.
+  //
+  // This is the one check whose answer is not about this home: `setsid` is a fact
+  // about the machine, and the difference it makes is invisible from the outside.
+  // Measured, a daemonizing app whose root exits leaves its worker reparented to
+  // pid 1, where `snapshot_tree` cannot see it — and `pm3 stop` then answers
+  // `stopped 1 process(es)` while the worker keeps the port. With `setsid` the app
+  // leads a group the stop can name, and that leak is closed. Without it the leak
+  // is back and nothing in the output says so, which is why it is reported here
+  // instead of being a fallback nobody can see.
+  let setsid = which("setsid")
+  checks.push(
+    match setsid {
+      Some(path) =>
+        {
+          name: "process groups",
+          state: Ok,
+          detail: "\{path}; a stop reaches a forked child",
+        }
+      None =>
+        {
+          name: "process groups",
+          state: Warn,
+          detail: "no setsid; a stop cannot reach a child the app forked and orphaned",
+        }
+    },
+  )
   checks
 }

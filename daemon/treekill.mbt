@@ -28,6 +28,13 @@ pub(all) struct ProcStat {
   /// killing.
   state : Char
   start : Int64
+  /// Field 5, the process group. With `setsid` in use this is the app's own pid,
+  /// which is what lets a stop name a group whose leader has already exited.
+  pgrp : Int32
+  /// Field 6, the session. Also the app's pid under `setsid`, and the only proof
+  /// left that a group with no leader is still the one pm3 started: a session id
+  /// is not reused while the session has a live member.
+  session : Int32
 }
 
 ///|
@@ -71,7 +78,15 @@ pub fn parse_proc_stat(text : String, pid : Int32) -> ProcStat? {
     Some(value) => value
     None => return None
   }
-  Some({ pid, ppid, state, start, })
+  let pgrp = match first_integer(tokens[2]) {
+    Some(value) => value.to_int()
+    None => return None
+  }
+  let session = match first_integer(tokens[3]) {
+    Some(value) => value.to_int()
+    None => return None
+  }
+  Some({ pid, ppid, state, start, pgrp, session, })
 }
 
 ///|
@@ -112,6 +127,70 @@ async fn pid_is(pid : Int32, start : Int64) -> Bool {
     Some(stat) => stat.start == start
     None => false
   }
+}
+
+///|
+/// Whether the process group of `app` still exists and is ours to signal.
+///
+/// A live root is the direct evidence — same pid, same start time. The case this
+/// exists for is the root that is already gone: measured, an app that forks a
+/// worker and exits leaves the worker reparented to pid 1, where `snapshot_tree`
+/// cannot reach it, and `pm3 stop` then answers `stopped 1 process(es)` about a
+/// process it did not stop. PM2 7.1.3 answers `✓` and leaks it the same way.
+///
+/// With `setsid` the app led a session whose id is its pid at launch, and a session
+/// id is not handed out again while that session still has a member. So a live,
+/// non-zombie process carrying that session id, started no earlier than the leader,
+/// is proof the group is the one pm3 started, and `kill(-group_id)` is safe. Anything else — no `/proc`, no setsid, no
+/// member — answers `false` and nothing is signalled, because signalling a group
+/// by a recorded number alone would be killing whatever recycled it.
+pub async fn group_is_ours(app : @pm3.App) -> Bool {
+  if app.group_id <= 0 || app.group_start <= 0L {
+    return false
+  }
+  if pid_is(app.group_id, app.group_start) {
+    return true
+  }
+  let names = @fs.readdir("/proc") catch { _ => return false }
+  for name in names {
+    let pid = match @pm3.parse_non_negative_int(name.clamped_view()) {
+      Some(pid) => pid
+      None => continue
+    }
+    match read_proc_stat(pid) {
+      // `start >= pid_start` because a descendant of the app cannot predate it:
+      // this is what keeps a stranger that inherited a recycled session id, if
+      // the kernel ever handed one out, from counting as ours.
+      Some(stat) =>
+        if stat.session == app.group_id &&
+          stat.state != 'Z' &&
+          stat.start >= app.group_start {
+          return true
+        }
+      None => ()
+    }
+  }
+  false
+}
+
+///|
+/// Wait until the app's process group has no live member, or `timeout_ms` passes.
+/// Answers whether it is gone.
+///
+/// Wall clock, not a sum of nominal sleeps, for the same reason `wait_members_gone`
+/// is: the number the user wrote in `kill_timeout` is the number they get.
+pub async fn wait_group_gone(app : @pm3.App, timeout_ms : Int32) -> Bool {
+  if app.group_id <= 0 {
+    return true
+  }
+  let deadline = @async.now() + timeout_ms.to_int64()
+  while @async.now() < deadline {
+    if !group_is_ours(app) {
+      return true
+    }
+    @async.sleep(50)
+  }
+  !group_is_ours(app)
 }
 
 ///|
@@ -191,7 +270,8 @@ pub async fn snapshot_tree(root : Int32) -> Array[ProcStat]? {
       Some(stat) => tree.push(stat)
       // The root may already be gone; a synthetic entry with no start time is
       // then harmless: it cannot be verified, so it is never signalled.
-      None => tree.push({ pid, ppid: 0, state: '?', start: 0L, })
+      None =>
+        tree.push({ pid, ppid: 0, state: '?', start: 0L, pgrp: 0, session: 0, })
     }
   }
   Some(tree)

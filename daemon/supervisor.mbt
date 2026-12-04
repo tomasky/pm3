@@ -188,10 +188,22 @@ async fn supervise(
       None
     }
     daemon_log("App [\{app.name}:\{app.pm_id}] starting in -fork mode-")
+    // Through `setsid(1)` when the machine has one: the app then leads its own
+    // session and process group, and `stop_managed` can name a group the root's
+    // death does not dissolve. `arg(0)` of the new process is the app's own
+    // command, because `setsid` execs in place — measured, the app reports its
+    // own pid as both pgid and sid, so `app.pid` is still the app.
+    let (spawn_cmd, spawn_argv) = if state.setsid_path.length() > 0 {
+      let argv2 : Array[String] = [cmd]
+      argv2.push_iter(argv.iter())
+      (state.setsid_path, argv2)
+    } else {
+      (cmd, argv)
+    }
     let proc = @process.spawn(
       group,
-      cmd,
-      argv,
+      spawn_cmd,
+      spawn_argv,
       extra_env=app.env,
       stdout=write_out,
       stderr=write_err,
@@ -209,6 +221,11 @@ async fn supervise(
       }
     }
     app.mark_started(proc.pid)
+    // The group the app leads, recorded at launch and kept past its death: this is
+    // what a daemonizing app leaves behind for a stop to find.
+    if state.setsid_path.length() > 0 {
+      app.group_id = proc.pid
+    }
     // Record the identity that goes with the pid: a later `resurrect` can
     // only clear an orphan of ours if it can show the pid is still the
     // process started here, and not one that recycled the number.
@@ -216,6 +233,7 @@ async fn supervise(
       Some(stat) => stat.start
       None => 0L
     }
+    app.group_start = app.pid_start
     managed.proc = Some(proc)
     // Persist the pid and its identity right away: a daemon killed with
     // SIGKILL leaves no chance to save it later, and without it `resurrect`
@@ -281,6 +299,26 @@ pub fn start_managed(
 }
 
 ///|
+/// Signal the app's own process group, when it has one and it is still the one pm3
+/// started.
+///
+/// `kill(2)` reads a negative pid as "the group with this id". The group id
+/// outlives its leader: measured, a worker whose root exited — and was reparented
+/// to pid 1 — dies to `kill -TERM -- -<pgid>` even though a signal sent to the
+/// root reaches nobody. The gate is `group_is_ours`, which is what keeps a
+/// recorded number from naming a stranger's group.
+async fn signal_group(state : DaemonState, app : @pm3.App, sig : Int32) -> Unit {
+  // Without `setsid` the app shares the daemon's group, and this would signal the
+  // daemon along with every other app.
+  if state.setsid_path.length() == 0 {
+    return
+  }
+  if group_is_ours(app) {
+    ignore(pm3_kill(-app.group_id, sig))
+  }
+}
+
+///|
 /// Stop `managed` gracefully (`kill_signal`, then SIGKILL after
 /// `kill_timeout`) and wait for the supervisor to observe the exit.
 pub async fn stop_managed(state : DaemonState, managed : Managed) -> Unit {
@@ -308,8 +346,25 @@ pub async fn stop_managed(state : DaemonState, managed : Managed) -> Unit {
         None
       }
   }
+  // The group is signalled whether or not the root survived: a daemonized app is
+  // exactly the case where the root is gone and the work is not.
   match target {
-    None => ()
+    // No root to signal. The group is the only handle left, and it has to be
+    // carried through the same three steps the root gets — signal, wait, escalate
+    // — or a worker that ignores `kill_signal` outlives the stop. Measured: this
+    // arm signalled and returned, and a batch of `sleep 300` workers kept running
+    // after `pm3 stop` answered `stopped 1 process(es)`.
+    None =>
+      if state.setsid_path.length() > 0 && app.group_id > 0 {
+        signal_group(state, app, signal_number(app.kill_signal))
+        if !wait_group_gone(app, app.kill_timeout) {
+          signal_group(state, app, sig_kill)
+          ignore(wait_group_gone(app, reap_grace_ms))
+          daemon_log(
+            "pid=\{app.group_id} msg=process group still alive after \{app.kill_timeout}ms, sent SIGKILL",
+          )
+        }
+      }
     Some(pid) => {
       // The whole tree is signalled, not just the child pm3 spawned: a shell
       // wrapper, `npm start` or a forking daemon puts the real work in
@@ -333,6 +388,14 @@ pub async fn stop_managed(state : DaemonState, managed : Managed) -> Unit {
         // No `/proc` to verify against: the root is all there is to signal.
         None => send_signal(pid, signal_number(app.kill_signal))
       }
+      // And the group, because a program that daemonizes leaves its worker where
+      // `snapshot_tree` cannot see it: the root is gone, so there is no tree to
+      // walk from. Measured, `pm3 stop` on such an app answered `stopped 1
+      // process(es)` while the forked child kept running — and PM2 7.1.3 answers
+      // `✓` and leaks it the same way. The group is what survives.
+      signal_group(state, app, signal_number(app.kill_signal))
+      // Recorded separately from `pid`: `mark_exited` clears the pid when the root
+      // dies, and a daemonizing app's group outlives it.
       // Grace is granted to the whole tree, not only to the root: a shell's
       // background children may ignore the very signal the root exits on.
       // One grace period, not two. Measured: an app that ignores `SIGINT` with
@@ -343,6 +406,27 @@ pub async fn stop_managed(state : DaemonState, managed : Managed) -> Unit {
       // user wrote, and it has to be the number they get.
       let deadline = @async.now() + app.kill_timeout.to_int64()
       let gone = wait_members_gone(members, app.kill_timeout)
+      // The group is waited for on its own account, because the tree wait cannot
+      // stand in for it: with a daemonizing app the root is already gone, so
+      // `members` is empty, `gone` is true at once, and a worker that ignored
+      // `kill_signal` — a background child of a non-interactive shell inherits
+      // SIGINT as ignored — was never escalated to. Measured, that is exactly how
+      // the group survived a `stop` that answered `stopped 1 process(es)`.
+      // The budget is the one already set: what the tree wait did not spend.
+      let mut group_left = state.setsid_path.length() > 0 &&
+        app.group_id > 0 &&
+        group_is_ours(app)
+      if group_left {
+        let left = deadline - @async.now()
+        group_left = !wait_group_gone(
+          app,
+          if left > 0L {
+            left.to_int()
+          } else {
+            0
+          },
+        )
+      }
       let finished = if !gone {
         // Nothing to wait for: the tree outlived its grace, so the supervisor task
         // is still watching it.
@@ -372,7 +456,7 @@ pub async fn stop_managed(state : DaemonState, managed : Managed) -> Unit {
           }
         }
       }
-      if !gone || !finished {
+      if !gone || !finished || group_left {
         // Anything spawned between the snapshot and now is still ours to
         // kill, even though the first pass did not see it.
         let remaining = merge_trees(
@@ -386,16 +470,28 @@ pub async fn stop_managed(state : DaemonState, managed : Managed) -> Unit {
         // root is the only thing that can be signalled. Otherwise the count
         // reported is what actually still belonged to this app — members that
         // exited during the grace period are not "remaining".
-        let killed = if remaining.length() == 0 {
+        let mut killed = if remaining.length() == 0 {
           send_signal(pid, sig_kill)
           1
         } else {
           signal_members(remaining, sig_kill)
         }
+        // The same group, at SIGKILL: a worker that ignored `kill_signal` is not
+        // in `remaining` when its root is already dead, and escalating only what
+        // the snapshot found is how a stop that had already lost the worker would
+        // lose it again.
+        signal_group(state, app, sig_kill)
         tree_size = remaining.length()
         daemon_log(
           "Process with pid \{pid} still alive after \{app.kill_timeout}ms, sending SIGKILL to \{killed} remaining pids...",
         )
+        if group_left {
+          // The escalation the group was waiting for: SIGKILL to the whole group,
+          // not only to what the snapshot could see.
+          signal_group(state, app, sig_kill)
+          ignore(wait_group_gone(app, reap_grace_ms))
+          killed = killed + 1
+        }
         if !finished {
           match managed.task {
             None => ()

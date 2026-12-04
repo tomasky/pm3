@@ -927,6 +927,20 @@ pub async fn run_daemon() -> Unit {
   daemon_banner(exe)
   let (config, config_source) = @pm3.load_logrotate_config()
   let state = DaemonState::new(config, config_source)
+  // Looked for once, not per launch: a daemon that found `setsid` at boot and then
+  // lost it would be deciding what a stop can reach from a fact that changed under
+  // it. `pm3 doctor` reports the result, so the fallback is visible and not silent.
+  state.setsid_path = match which("setsid") {
+    Some(path) => path
+    None => ""
+  }
+  daemon_log(
+    if state.setsid_path.length() > 0 {
+      "Process groups     : \{state.setsid_path} (a stop can reach a forked child)"
+    } else {
+      "Process groups     : none (no setsid; a stop cannot reach a forked child)"
+    },
+  )
   state.load()
   normalize_loaded_state(state)
   // A `.gz.tmp` here is a compression a hard-killed predecessor never finished:
