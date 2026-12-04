@@ -1,0 +1,74 @@
+// Whitebox: `miss_hint` is a string helper behind the CLI's refusal, not part of the
+// package's surface — the test reaches it here rather than widening what `pub` means.
+
+///|
+/// A refused name that is a prefix of a real one says where the rest of it is.
+///
+/// `list` cuts at 38 characters (PM2's `fitColumn`), so the table is not always a
+/// place a full name can be read from. Measured, `pm3 stop` with the characters the
+/// table shows for a 45-character app answered only `no such process`: true, and
+/// useless — the app was one character away from the name on screen.
+///
+/// Three cases, because the hint must not become a match: nothing (a name that is a
+/// prefix of nothing gets no hint), one (the cut case), and many (a prefix shared by
+/// several apps names them all rather than picking one).
+test "a refused name says where the rest of it is" {
+  let state = DaemonState::new(
+    @pm3.default_logrotate_config(),
+    @pm3.default_config_source(),
+  )
+  // No `"w" * 45` in this language: the name is built.
+  let buf = StringBuilder()
+  for _ in 0..<45 {
+    buf.write_string("w")
+  }
+  let long = buf.to_string()
+  let managed : Managed = {
+    app: @pm3.App::new(long, "/bin/sleep", []),
+    proc: None,
+    task: None,
+    last_cpu_ticks: 0L,
+    last_cpu_at: 0L,
+  }
+  // `App::new` hands out `pm_id: -1`, so three apps built here share one key and a
+  // `Map` keeps only the last — which made the "many matches" case below report one.
+  managed.app.pm_id = 0
+  state.apps.set(managed.app.pm_id, managed)
+  // The table's cut: the first 38 characters, without the ellipsis.
+  let cut = long.exact_view(start=0, end=38).to_owned()
+  let hint = miss_hint(state, @pm3.Request::with_args("stop", [cut]))
+  assert_true(hint.contains("the full one is"))
+  assert_true(hint.contains(long))
+
+  // A name that is a prefix of nothing gets nothing added.
+  assert_eq(miss_hint(state, @pm3.Request::with_args("stop", ["ghost"])), "")
+
+  // Two apps sharing a prefix: both are named, neither is chosen.
+  let a : Managed = {
+    app: @pm3.App::new("worker", "/bin/sleep", []),
+    proc: None,
+    task: None,
+    last_cpu_ticks: 0L,
+    last_cpu_at: 0L,
+  }
+  let b : Managed = {
+    app: @pm3.App::new("worker-extra", "/bin/sleep", []),
+    proc: None,
+    task: None,
+    last_cpu_ticks: 0L,
+    last_cpu_at: 0L,
+  }
+  a.app.pm_id = 1
+  b.app.pm_id = 2
+  state.apps.set(a.app.pm_id, a)
+  state.apps.set(b.app.pm_id, b)
+  let shared = miss_hint(state, @pm3.Request::with_args("stop", ["work"]))
+  assert_true(shared.contains("worker"))
+  assert_true(shared.contains("worker-extra"))
+  assert_true(shared.contains("2"))
+  // The exact-name case is deliberately not asserted: `miss_hint` is only reached when
+  // selection found nothing, and "worker" selects worker. Asserting it here would pin a
+  // behaviour no request can ask for — and the first version of this line did assert
+  // it, expecting "", while "worker" is of course a prefix of "worker-extra". A test
+  // for an unreachable input is a place to be wrong about a case that cannot happen.
+}

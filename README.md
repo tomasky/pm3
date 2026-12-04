@@ -428,6 +428,36 @@ in the list, the way `pm2 start all` does.
 | `pm3 kill` | Stop the daemon (and its processes) |
 | `pm3 version` | Print the version |
 
+### Names, and what the table shows
+
+A name is at most 64 bytes, refused by name rather than cut: `a name is at most 64
+bytes`.
+
+The table cuts a longer name at 38 characters plus `…` — PM2's `fitColumn` — so the
+table is not always a place a full name can be read from. Measured on a 45-character
+app:
+
+```
+│ 0 │ wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww… │ … │ online │
+```
+
+Copying those characters back gives a name one character short of the real one. pm3
+answers that with `no such process`, followed by where the rest is:
+
+```
+pm3: no such process; the table cuts names at 38 characters — the full one is 'www…www'
+```
+
+The hint never changes what is selected. An exact match is the only match, so a name
+that is a prefix of another app (`worker` against `worker-extra`) still selects only
+itself, and a prefix shared by several apps is refused by listing them:
+
+```
+pm3: no such process; it is a prefix of 2 apps: worker, worker-extra
+```
+
+`pm3 list --json` always carries the full name.
+
 ### `pm3 doctor`
 
 Everything pm3 writes goes through the state directory, and the failure modes

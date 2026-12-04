@@ -397,6 +397,41 @@ fn lifecycle_miss(request : @pm3.Request) -> String {
 }
 
 ///|
+/// The rest of "no such process": a name that matched nothing may still be a name
+/// someone read off the table.
+///
+/// `list` cuts a name at 38 characters plus `…`, which is PM2's `fitColumn`, so the
+/// table is not always a place a full name can be read from — and a user who copies
+/// what is on screen types a prefix. Measured, `pm3 stop` with the characters the
+/// table shows for a 45-character app answered exactly
+///
+///     pm3: no such process
+///
+/// — true, and useless: the app was one character away from the name on screen, and
+/// the only way to learn the rest was `pm3 list --json`. Nothing here changes what is
+/// selected; it says where the rest of the name is. An exact match never reaches this,
+/// so a real prefix (`worker` against `worker-extra`) still selects only itself.
+fn miss_hint(state : DaemonState, request : @pm3.Request) -> String {
+  if request.args.length() == 0 {
+    return ""
+  }
+  let name = request.args[0]
+  let matches : Array[String] = []
+  for _, managed in state.ordered() {
+    let full = managed.app.name
+    if full.length() > name.length() && full.has_prefix(name) {
+      matches.push(full)
+    }
+  }
+  match matches.length() {
+    0 => ""
+    1 =>
+      "; the table cuts names at 38 characters — the full one is '\{matches[0]}'"
+    _ => "; it is a prefix of \{matches.length()} apps: \{matches.join(", ")}"
+  }
+}
+
+///|
 /// Dispatch one decoded request.
 async fn dispatch(
   group : @async.TaskGroup[Unit],
@@ -423,7 +458,7 @@ async fn dispatch(
     "describe" => {
       let apps = select_apps(state, request)
       if apps.length() == 0 {
-        @pm3.Response::failure("no such process")
+        @pm3.Response::failure("no such process" + miss_hint(state, request))
       } else {
         let records : Array[@pm3.App] = []
         for managed in apps {
@@ -437,7 +472,9 @@ async fn dispatch(
     "stop" => {
       let apps = select_lifecycle_apps(state, request)
       if apps.length() == 0 {
-        @pm3.Response::failure(lifecycle_miss(request))
+        @pm3.Response::failure(
+          lifecycle_miss(request) + miss_hint(state, request),
+        )
       } else {
         for managed in apps {
           stop_managed(state, managed)
@@ -449,7 +486,9 @@ async fn dispatch(
     "restart" => {
       let apps = select_lifecycle_apps(state, request)
       if apps.length() == 0 {
-        @pm3.Response::failure(lifecycle_miss(request))
+        @pm3.Response::failure(
+          lifecycle_miss(request) + miss_hint(state, request),
+        )
       } else {
         for managed in apps {
           // A manual restart resets the restart budget, like PM2.
@@ -464,7 +503,9 @@ async fn dispatch(
     "delete" => {
       let apps = select_lifecycle_apps(state, request)
       if apps.length() == 0 {
-        @pm3.Response::failure(lifecycle_miss(request))
+        @pm3.Response::failure(
+          lifecycle_miss(request) + miss_hint(state, request),
+        )
       } else {
         for managed in apps {
           delete_managed(state, managed)
