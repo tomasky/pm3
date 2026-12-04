@@ -108,19 +108,39 @@ storm() {
 
 # The record has to agree with `/proc`: online iff its pid is alive, and never a live pid
 # for a record that says stopped.
-check_table() {
-  local what=$1
-  "$PM3" list --json >"$work/table.json" 2>/dev/null ||
-    fail "$what: pm3 list --json failed"
-  python3 - "$work/table.json" "$what" <<'PY' || fail "$what: the table does not match what is running"
+#
+# Polled, not sampled once. `launching` and `stopping` are states a crash loop passes
+# *through*: a single read of `status=launching pid=<alive>` is not a disagreement, and the
+# first version of this read it as one and failed under the full suite's load — the same
+# mistake twice already in this audit, a fixed sample of a cycling value.
+settled_table() {
+  "$PM3" list --json >"$work/table.json" 2>/dev/null || return 1
+  python3 - "$work/table.json" <<'PY'
 import json, os, sys
 apps = json.load(open(sys.argv[1]))
 for a in apps:
-    alive = bool(a["pid"]) and os.path.isdir(f"/proc/{a['pid']}")
-    assert (a["status"] == "online") == alive, (
-        f"{a['name']}: status={a['status']} pid={a['pid']} alive={alive} "
-        f"desired={a['desired_state']}"
-    )
+    if a["status"] not in ("online", "stopped", "errored"):
+        sys.exit(1)  # in flight: not an answer yet
+    alive = bool(a["pid"]) and os.path.isdir("/proc/%d" % a["pid"])
+    if (a["status"] == "online") != alive:
+        sys.exit(1)
+PY
+}
+
+check_table() {
+  local what=$1
+  wait_until 20000 settled_table ||
+    fail "$what: the table does not match what is running after 20s — $(python3 - "$work/table.json" <<'PY'
+import json, sys
+apps = json.load(open(sys.argv[1]))
+print(" ".join("%s %s pid=%s alive=%s" % (
+    a["name"], a["status"], a["pid"],
+    bool(a["pid"]) and __import__("os").path.isdir("/proc/%d" % a["pid"])) for a in apps))
+PY
+)"
+  python3 - "$work/table.json" "$what" <<'PY'
+import json, sys
+apps = json.load(open(sys.argv[1]))
 print("  " + sys.argv[2] + ": " + ", ".join(
     f"{a['name']} {a['status']} pid={a['pid']}" for a in apps))
 PY

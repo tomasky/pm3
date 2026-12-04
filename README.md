@@ -1470,6 +1470,19 @@ turn an automatic restart cap into manual data loss.
   finished, so the second wait could only time out. Now `kill_timeout = 10000`
   answers in 10131ms and `0` in 105ms, and `scripts/test-halt-budget.sh` holds both
   ends: not less than the grace period asked for, and not twice it.
+- **`pm3 kill` keeps the process list; `pm2 kill` deletes it.** The daemon writes
+  `dump.json` after every state change, so there is nothing to lose by killing it,
+  and `pm3 save` exists for a script that wants the write to have happened *now*.
+  Measured, 20 apps each with its own `env`: `pm3 kill` → dump present, `pm3
+  resurrect` → **20 records, 20 online, 20 live, every app's `env` its own**.
+  PM2 7.1.3 the same way, 10 apps: with `pm2 save` first, `pm2 kill` leaves the
+  dump and `pm2 resurrect` brings back **10 / 10 / 10**; with **no** `pm2 save`,
+  `pm2 kill` deletes `dump.pm2` and `pm2 resurrect` leaves **0 records** — the
+  list is gone, and the apps with it.
+  So `pm3 kill && pm3 resurrect` restores what ran even when nothing saved it, and
+  `pm2 kill` is final unless you saved. That is a difference in what `kill` means,
+  not only in the file: a script that relies on `kill` clearing the list has to
+  `pm3 delete all` here. `scripts/test-many-apps.sh` pins the pm3 side.
 - `compression_level` is validated and stored but the built-in gzip encoder
   writes at a fixed level, so the level only documents intent.
 - A dump written by a newer pm3 is read for the fields this build knows and keeps
