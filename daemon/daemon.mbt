@@ -476,9 +476,7 @@ async fn dispatch(
           lifecycle_miss(request) + miss_hint(state, request),
         )
       } else {
-        for managed in apps {
-          stop_managed(state, managed)
-        }
+        stop_all_managed(state, apps)
         state.save()
         @pm3.Response::success("stopped \{apps.length()} process(es)")
       }
@@ -490,12 +488,7 @@ async fn dispatch(
           lifecycle_miss(request) + miss_hint(state, request),
         )
       } else {
-        for managed in apps {
-          // A manual restart resets the restart budget, like PM2.
-          managed.app.restarts = 0
-          managed.app.unstable_restarts = 0
-          restart_managed(group, state, managed)
-        }
+        restart_all_managed(group, state, apps)
         state.save()
         @pm3.Response::success("restarted \{apps.length()} process(es)")
       }
@@ -1026,9 +1019,7 @@ pub async fn run_daemon() -> Unit {
     while state.running {
       @async.sleep(200)
     }
-    for _, managed in state.ordered() {
-      halt_managed(state, managed)
-    }
+    halt_all_managed(state, state.ordered())
     state.save()
     server.close()
     @fs.remove(@pm3.pm3_port_path(), allow_missing=true)

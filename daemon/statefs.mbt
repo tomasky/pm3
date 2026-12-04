@@ -88,6 +88,7 @@ async fn ensure_dirs() -> Unit {
 ///
 /// Not used for `daemon.lock`: see the note above on why that one is the
 /// exception.
+
 ///|
 /// A counter behind the temporary name, so that two writers in the same daemon cannot
 /// share one.

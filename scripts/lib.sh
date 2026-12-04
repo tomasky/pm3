@@ -114,10 +114,14 @@ wait_for_status() { wait_until "${3:-10000}" status_is "$1" "$2"; }
 # No optional timeout here on purpose: a helper that reads `${1:-…}` looks like
 # it might be expecting the suite's own arguments, to the linter and to a reader,
 # and ten seconds is the same deadline every other wait uses.
-# The bound is the caller's when it knows the work scales with the app count: a kill of
-# N apps pays N graces in turn (measured, 20 daemonizing apps that ignore the signal:
-# 33.5s), so a fixed 10s is a promise the daemon never made. Default stays 10s.
-wait_for_no_daemon() { wait_until "${1:-10000}" daemons_are 0; }
+wait_for_no_daemon() { wait_until 10000 daemons_are 0; }
+
+# The same wait with the caller's bound, for a shutdown whose cost scales with the app
+# count: a kill of N apps pays one grace for the batch now, but the bookkeeping after it
+# is still per app, and a fixed 10s is a promise the daemon never made. Two names rather
+# than a default argument, so a caller that forgets the bound is a compile-time-visible
+# `shellcheck` remark at every site instead of a silently shorter wait.
+wait_for_no_daemon_within() { wait_until "${1:-10000}" daemons_are 0; }
 
 wait_for_daemon_answer() { wait_until 10000 pm3_answers; }
 

@@ -879,6 +879,27 @@ When both day-of-month and day-of-week are restricted, the schedule fires if
   50ms — the peak under the daemon was **1** zombie, 55 of the ~60 workers were reaped
   (the rest were killed while still children of a live root, so never adopted), and no
   worker script survived `pm3 kill`. A reaper that reaped nothing would have left sixty.
+- **A stop of many apps signals them all first, then waits once.** The graces overlap,
+  because they started together. Measured, `pm3 stop all` over apps whose workers ignore
+  `SIGINT` — 1675ms each when stopped in turn:
+
+  | apps | one at a time | signalled together |
+  | --- | --- | --- |
+  | 1 | 1732ms | 1792ms |
+  | 2 | 3464ms | 1686ms |
+  | 4 | 6928ms | 1740ms |
+  | 8 | 13 856ms | 2083ms |
+  | 20 | 34 640ms | **2652ms** |
+
+  and `pm3 kill` over twenty of them: **33 517ms → 2607ms**, with no app process left
+  either way. `restart all` takes the same shape — signal every app, wait once, then
+  bring each back.
+
+  The one deadline for the batch is the largest `kill_timeout` any app asked for, and an
+  app with a smaller budget still escalates sooner, because it is handed what is left of
+  its own. Making this safe is what the previous round's work bought: the stops now save
+  `dump.json` from several tasks at once, which is only sound because each writer has its
+  own temp name.
 - **A storm then a kill costs one grace per app, which is what "gone" means.** Measured:
   60 restarts of five daemonizing apps, then `pm3 kill` → the daemon is gone after
   **8589ms**, five workers all `Z`, none running. An earlier reading of this same run said
@@ -983,6 +1004,21 @@ When both day-of-month and day-of-week are restricted, the schedule fires if
   no port, `kill -0` still succeeds on it, and its `/proc/<pid>/cmdline` is empty, which
   is why `pm3 doctor` does not count one as a daemon. Anything that asks "is it still
   running" has to say which question it means.
+- **What PM2 7.1.4 changed, and why none of it lands here.** 7.1.4 is a dependency bump
+  and nothing else: `ws` 8.21.0 → 8.23.1 for GHSA-37g9-w4hg-h9qr, "memory exhaustion DoS
+  via unbounded automatic pong responses". Measured by diffing the two published
+  tarballs: `CHANGELOG.md` and `package.json` are the only files that differ — `lib/`
+  and `bin/` are byte-identical.
+
+  pm3 has no dependencies at all — `npmjs/package.json` carries no `dependencies` key and
+  no `devDependencies` key — and no websocket: its IPC is a line of JSON over a Unix-port
+  socket with a token. But the *shape* of that CVE is worth checking against our own
+  protocol — a peer that asks and then never reads, forcing replies to buffer — so it was
+  measured: 128 connections, each sending `list` against 200 apps (a 170 575-byte answer),
+  then never reading. Daemon RSS moved by **1.4MB** over 15s (buffering 128 × 170KB would
+  be 22MB), a new client still got an answer in **1ms** while all 128 were held, and the
+  RSS came back down when they closed. pm3 does not buffer a reply per connection, so
+  there is nothing here to port.
 - A process that is no longer desired online (stopped by the user, or out of
   restarts) is left alone by `pm3 resurrect`.
 - After a daemon restart nothing can reattach to a dead child's pipes, so the

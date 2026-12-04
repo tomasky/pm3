@@ -172,7 +172,8 @@ echo "  60 restarts of $apps daemonizing apps: max zombies under the daemon $max
 # the halt pays one grace per app in turn. Measured, five daemonizing apps that ignore the
 # signal take 8.6s to shut down — and the first version of this check sampled at 2s, found
 # four workers "survived", and was measuring a shutdown that was still in progress.
-wait_for_no_daemon $((apps * 2500 + 10000)) || fail "pm3 kill left a daemon behind"
+wait_for_no_daemon_within $((apps * 2500 + 10000)) ||
+  fail "pm3 kill left a daemon behind"
 live_workers=0
 for i in $(seq 1 "$apps"); do
   c=$(cat "$work/c$i.pid" 2>/dev/null)

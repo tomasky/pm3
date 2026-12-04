@@ -12,6 +12,8 @@ import {
 }
 
 // Values
+pub async fn begin_stop(DaemonState, Managed) -> HaltPlan
+
 pub fn check_state_label(CheckState) -> String
 
 pub fn checks_failed(Array[Check]) -> Bool
@@ -28,9 +30,11 @@ pub async fn dir_writable(String) -> Result[Unit, String]
 
 pub async fn find_daemons(String) -> Array[DaemonProc]
 
+pub async fn finish_stop(DaemonState, HaltPlan, Int64) -> Unit
+
 pub async fn group_is_ours(@pm3.App) -> Bool
 
-pub async fn halt_managed(DaemonState, Managed) -> Unit
+pub async fn halt_all_managed(DaemonState, Array[Managed]) -> Unit
 
 pub async fn kill_tree(Int32, Int32) -> Int32
 
@@ -80,6 +84,8 @@ pub async fn resolve_start_spec(@pm3.App) -> Result[Unit, String]
 
 pub async fn resolve_tz_offset(String, Int64) -> Int32
 
+pub async fn restart_all_managed(@async.TaskGroup[Unit], DaemonState, Array[Managed]) -> Unit
+
 pub async fn restart_managed(@async.TaskGroup[Unit], DaemonState, Managed) -> Unit
 
 pub async fn run_checks(String, Int32?) -> Array[Check]
@@ -113,6 +119,8 @@ pub fn signal_number(String) -> Int32
 pub async fn snapshot_tree(Int32) -> Array[ProcStat]?
 
 pub fn start_managed(@async.TaskGroup[Unit], DaemonState, Managed) -> Unit
+
+pub async fn stop_all_managed(DaemonState, Array[Managed]) -> Unit
 
 pub async fn stop_managed(DaemonState, Managed) -> Unit
 
@@ -183,6 +191,14 @@ pub fn DaemonState::ordered(Self) -> Array[Managed]
 pub fn DaemonState::remove(Self, Int32) -> Unit
 pub async fn DaemonState::save(Self) -> Unit
 pub async fn DaemonState::sink_for(Self, String, redirect_stderr? : Bool) -> LogSink
+
+pub struct HaltPlan {
+  managed : Managed
+  pid : Int32?
+  members : Array[ProcStat]
+  known : Bool
+  was_online : Bool
+}
 
 pub struct LogSink {
   path : String

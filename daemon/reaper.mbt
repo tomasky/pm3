@@ -71,10 +71,7 @@ async fn child_pids(self_pid : Int32) -> Array[Int32]? {
     any = true
     for token in text.split(" ") {
       match @pm3.parse_non_negative_int(token.clamped_view()) {
-        Some(pid) =>
-          if !pids.contains(pid) {
-            pids.push(pid)
-          }
+        Some(pid) => if !pids.contains(pid) { pids.push(pid) }
         None => ()
       }
     }
