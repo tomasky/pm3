@@ -384,6 +384,21 @@ pub fn App::should_restart(self : App, code : Int32) -> Bool {
   // `unstable_restarts >= max_restarts` holds at 0 — and the other reading was
   // measured into a hazard: an instantly-exiting script restarted 296 times and
   // wrote 952 log lines in two seconds, each restart writing `dump.json` twice.
+  self.restart_budget_left()
+}
+
+///|
+/// Whether the restart budget allows one more automatic restart.
+///
+/// Split out because the budget is spent on an *exit*, not on one trigger: a crash
+/// and a `max_memory_restart` limit both end a run, and both have to pay. The memory
+/// path had no such check at all — measured, `min_uptime = 10000`,
+/// `max_restarts = 2` and a limit the app always crosses gave
+///
+///     status=online restarts=8 unstable=0
+///
+/// eight restarts, budget untouched, no limit in practice.
+pub fn App::restart_budget_left(self : App) -> Bool {
   self.unstable_restarts < self.max_restarts
 }
 

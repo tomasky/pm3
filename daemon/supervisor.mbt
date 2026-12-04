@@ -435,7 +435,18 @@ pub async fn restart_managed(
   managed : Managed,
 ) -> Unit {
   stop_managed(state, managed)
-  managed.app.restarts = managed.app.restarts + 1
+  // `record_restart`, not `restarts + 1`: the counter is not the only thing a restart
+  // spends. Measured before this, `min_uptime = 10000`, `max_restarts = 2` and a
+  // `max_memory_restart` limit the app always crosses:
+  //
+  //     status=online restarts=8 unstable=0
+  //
+  // Eight restarts and the budget untouched, so `max_restarts` was not a limit at
+  // all for the memory path — a hungry app restarted for as long as it kept growing.
+  // In PM2 the increment lives in `HandleExit`, so that a reload has no separate door
+  // out of the budget; here the exit is what spends it, and what caused the exit is
+  // not its business. Same rule in `supervise`: a crash and a limit are both exits.
+  managed.app.record_restart()
   start_managed(group, state, managed)
 }
 

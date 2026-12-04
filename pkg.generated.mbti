@@ -350,6 +350,7 @@ pub fn App::mark_started(Self, Int32) -> Unit
 pub fn App::new(String, String, Array[String]) -> Self
 pub fn App::not_equal(Self, Self) -> Bool
 pub fn App::record_restart(Self) -> Unit
+pub fn App::restart_budget_left(Self) -> Bool
 pub fn App::should_restart(Self, Int32) -> Bool
 pub fn App::to_json(Self) -> @json.Json
 pub fn App::to_repr(Self) -> @debug.Repr

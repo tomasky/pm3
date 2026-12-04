@@ -972,6 +972,33 @@ to name the number, and an app holding the same ~90MB under a 900M limit has to 
 left alone with a real sample (measured `94072832b`). A test that only watched the
 first would pass against a supervisor that restarts everything that has a limit.
 
+A memory restart also pays for itself. `max_restarts` is a budget for restarts, and
+what spends it is a run that ended — in PM2 the increment lives in `HandleExit`, so
+the reload behind `max_memory_restart` has no separate door out of it. Measured,
+`min_uptime = 10000`, `max_restarts = 2` and a limit the app always crosses:
+
+    status=online restarts=8 unstable=0
+
+Eight restarts and the budget untouched: `restart_managed` added to `restarts` itself
+instead of going through `record_restart`, so the number a user watches went up while
+the number that decides anything stayed at zero, and `max_restarts` was not a limit
+at all for this path. Now the same app reaches `errored restarts=2 unstable=2` — it
+stops exactly at the number written — while an app whose runs outlast `min_uptime`
+still restarts freely (`online restarts=4 unstable=0`), which is PM2's rule and the
+reason `min_uptime` exists.
+
+`scripts/test-memory-budget.sh` measures both halves, because each is the other's
+false pass: a test that only watches the budget being spent passes against a
+supervisor that stops *all* memory restarts, and one that only watches the app keep
+going passes against a budget nothing reads. The two apps are the same size and
+differ only in `min_uptime`.
+
+The budget is not a trap either, and that is the same measurement. `pm3 restart` on
+the errored app gives `online restarts=1 unstable=0` — a fresh budget, not one
+already spent — and six seconds later it has spent that one too
+(`errored restarts=3 unstable=2`). A limit that only `pm3 delete` could clear would
+turn an automatic restart cap into manual data loss.
+
 ## Limitations
 
 - Native (`--target native`) only: it needs POSIX process, signal and file

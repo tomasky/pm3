@@ -386,10 +386,24 @@ pub async fn run_monitor_loop(
             // — a clean exit, twice over, as if the app had chosen to stop. An
             // operator reading that goes looking in the app's own log, where there
             // is nothing, because the limit is ours and not the app's.
-            daemon_log(
-              "App [\{app.name}:\{app.pm_id}] memory \{@pm3.format_size_pm2(app.memory)} over max_memory_restart \{@pm3.format_size_pm2(app.max_memory_restart)}, restarting",
-            )
-            restart_managed(group, state, managed)
+            if app.restart_budget_left() {
+              daemon_log(
+                "App [\{app.name}:\{app.pm_id}] memory \{@pm3.format_size_pm2(app.memory)} over max_memory_restart \{@pm3.format_size_pm2(app.max_memory_restart)}, restarting",
+              )
+              restart_managed(group, state, managed)
+            } else {
+              // The budget is spent, so this is an errored app and not a restart.
+              // Saying "restarting" and then restarting forever is what the missing
+              // check did; saying it and stopping would be a lie in the other
+              // direction, because a stop the user did not ask for is not a stop.
+              daemon_log(
+                "App [\{app.name}:\{app.pm_id}] memory \{@pm3.format_size_pm2(app.memory)} over max_memory_restart \{@pm3.format_size_pm2(app.max_memory_restart)}, and \{app.unstable_restarts} unstable restart(s) reached max_restarts \{app.max_restarts}; not restarting",
+              )
+              stop_managed(state, managed)
+              app.status = @pm3.status_errored
+              app.desired_state = @pm3.status_stopped
+              state.save()
+            }
           }
         }
       }
