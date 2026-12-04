@@ -29,6 +29,7 @@ test "a refused name says where the rest of it is" {
     task: None,
     last_cpu_ticks: 0L,
     last_cpu_at: 0L,
+    lock: @async.Mutex::Mutex(),
   }
   // `App::new` hands out `pm_id: -1`, so three apps built here share one key and a
   // `Map` keeps only the last — which made the "many matches" case below report one.
@@ -50,6 +51,7 @@ test "a refused name says where the rest of it is" {
     task: None,
     last_cpu_ticks: 0L,
     last_cpu_at: 0L,
+    lock: @async.Mutex::Mutex(),
   }
   let b : Managed = {
     app: @pm3.App::new("worker-extra", "/bin/sleep", []),
@@ -57,6 +59,7 @@ test "a refused name says where the rest of it is" {
     task: None,
     last_cpu_ticks: 0L,
     last_cpu_at: 0L,
+    lock: @async.Mutex::Mutex(),
   }
   a.app.pm_id = 1
   b.app.pm_id = 2

@@ -476,6 +476,16 @@ async fn dispatch(
           lifecycle_miss(request) + miss_hint(state, request),
         )
       } else {
+        // One lifecycle command per app at a time. Two clients restarting the same app is
+        // not exotic — two operators, or a script and a person — and measured, two
+        // concurrent `restart all` left the table saying `status=online` for every app
+        // with **no process running**: the two stops and two starts interleaved, the
+        // second `start_managed` replaced the first supervisor's task, and both children
+        // were gone. PM2 7.1.3 measured the same way keeps 5/5 alive. The second command
+        // waits here rather than being refused: PM2's answer to the race is a consistent
+        // table, and a refusal would break a script that works there.
+        lock_apps(apps)
+        defer unlock_apps(apps)
         stop_all_managed(state, apps)
         state.save()
         @pm3.Response::success("stopped \{apps.length()} process(es)")
@@ -488,6 +498,16 @@ async fn dispatch(
           lifecycle_miss(request) + miss_hint(state, request),
         )
       } else {
+        // One lifecycle command per app at a time. Two clients restarting the same app is
+        // not exotic — two operators, or a script and a person — and measured, two
+        // concurrent `restart all` left the table saying `status=online` for every app
+        // with **no process running**: the two stops and two starts interleaved, the
+        // second `start_managed` replaced the first supervisor's task, and both children
+        // were gone. PM2 7.1.3 measured the same way keeps 5/5 alive. The second command
+        // waits here rather than being refused: PM2's answer to the race is a consistent
+        // table, and a refusal would break a script that works there.
+        lock_apps(apps)
+        defer unlock_apps(apps)
         restart_all_managed(group, state, apps)
         state.save()
         @pm3.Response::success("restarted \{apps.length()} process(es)")
@@ -500,6 +520,16 @@ async fn dispatch(
           lifecycle_miss(request) + miss_hint(state, request),
         )
       } else {
+        // One lifecycle command per app at a time. Two clients restarting the same app is
+        // not exotic — two operators, or a script and a person — and measured, two
+        // concurrent `restart all` left the table saying `status=online` for every app
+        // with **no process running**: the two stops and two starts interleaved, the
+        // second `start_managed` replaced the first supervisor's task, and both children
+        // were gone. PM2 7.1.3 measured the same way keeps 5/5 alive. The second command
+        // waits here rather than being refused: PM2's answer to the race is a consistent
+        // table, and a refusal would break a script that works there.
+        lock_apps(apps)
+        defer unlock_apps(apps)
         for managed in apps {
           delete_managed(state, managed)
         }

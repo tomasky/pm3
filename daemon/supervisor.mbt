@@ -341,6 +341,27 @@ pub struct HaltPlan {
 }
 
 ///|
+/// Take every selected app's lifecycle lock, in `pm_id` order.
+///
+/// `select_lifecycle_apps` walks `state.ordered()`, so the array is already in that order
+/// and two batches take them in the same order — which is what keeps this from deadlocking
+/// when two clients ask for `all` at once.
+pub async fn lock_apps(apps : Array[Managed]) -> Unit {
+  for managed in apps {
+    managed.lock.acquire()
+  }
+}
+
+///|
+/// Give them back. Callers pair this with `lock_apps` through `defer`, so a failed request
+/// cannot leave an app locked.
+pub fn unlock_apps(apps : Array[Managed]) -> Unit {
+  for managed in apps {
+    managed.lock.release()
+  }
+}
+
+///|
 /// The budget a shared stop has left, in milliseconds.
 fn left_ms(deadline : Int64) -> Int32 {
   let left = deadline - @async.now()

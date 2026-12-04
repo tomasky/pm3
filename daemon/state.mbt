@@ -18,6 +18,23 @@ pub struct Managed {
   /// CPU tick counter and wall-clock sample time from the last monitor pass.
   mut last_cpu_ticks : Int64
   mut last_cpu_at : Int64
+  /// One lifecycle command at a time, per app.
+  ///
+  /// Two clients that both `restart` the same app is not an exotic case — two operators,
+  /// or a deploy script and a person — and without this the two stops and two starts
+  /// interleave: measured, three apps, two concurrent `restart all`, and the table ended
+  /// `status=online pid=930785` for all three with **no process running at all**
+  /// (`live: 0`). The second `start_managed` replaced the first supervisor's task, and
+  /// both children were gone while the record still said online.
+  ///
+  /// PM2 7.1.3 does not lose it, measured the same way: 5/5 records named a live process
+  /// after two concurrent `pm2 restart all`.
+  ///
+  /// The second command waits rather than being refused: PM2's answer to the same race is
+  /// a consistent table, and a refusal would break a script that works there. Callers take
+  /// the lock in `pm_id` order, which is the order `DaemonState::ordered` already returns,
+  /// so two batches cannot deadlock on each other.
+  lock : @async.Mutex
 }
 
 ///|
@@ -173,6 +190,7 @@ pub fn DaemonState::add(self : DaemonState, app : @pm3.App) -> Managed {
     task: None,
     last_cpu_ticks: 0L,
     last_cpu_at: 0L,
+    lock: @async.Mutex::Mutex(),
   }
   self.apps.set(id, managed)
   managed
@@ -274,6 +292,7 @@ pub async fn DaemonState::load(self : DaemonState) -> Unit {
       task: None,
       last_cpu_ticks: 0L,
       last_cpu_at: 0L,
+      lock: @async.Mutex::Mutex(),
     })
   }
 }

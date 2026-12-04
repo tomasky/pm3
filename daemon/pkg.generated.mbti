@@ -40,6 +40,8 @@ pub async fn halt_all_managed(DaemonState, Array[Managed]) -> Unit
 
 pub async fn kill_tree(Int32, Int32) -> Int32
 
+pub async fn lock_apps(Array[Managed]) -> Unit
+
 pub fn merge_trees(Array[ProcStat], Array[ProcStat]) -> Array[ProcStat]
 
 pub fn parse_fixed_tz(String) -> Int32?
@@ -127,6 +129,8 @@ pub async fn stop_all_managed(DaemonState, Array[Managed]) -> Unit
 pub async fn stop_managed(DaemonState, Managed) -> Unit
 
 pub async fn sweep_compress_temps(DaemonState) -> Unit
+
+pub fn unlock_apps(Array[Managed]) -> Unit
 
 pub async fn wait_group_gone(@pm3.App, Int32) -> Bool
 
@@ -241,6 +245,7 @@ pub struct Managed {
   mut task : @async.Task[Unit]?
   mut last_cpu_ticks : Int64
   mut last_cpu_at : Int64
+  lock : @async.Mutex
 }
 
 #derive(Eq, @debug.Debug)

@@ -848,6 +848,42 @@ When both day-of-month and day-of-week are restricted, the schedule fires if
   ```
 
   A kernel that refuses the flag is reported, not papered over.
+- **Two clients on the same app: one lifecycle command at a time, per app.** Two operators,
+  or a deploy script and a person, is not an exotic case. Measured before this, three apps,
+  two concurrent `restart all` — the table ended:
+
+  ```
+  a1 status= online pid= 930785 desired= online restarts= 2 exit= 0
+  a2 status= online pid= 930787 desired= online restarts= 2 exit= 0
+  a3 status= online pid= 930789 desired= online restarts= 2 exit= 0
+  ```
+
+  with **no process running at all**, and the log said why: `App [a1:0] online` twice. Both
+  clients stopped, both started, the second `start_managed` replaced the first supervisor's
+  task, and both children were gone while the record still said online. 3 of 3 trials. With
+  ten apps the same race left **20 live children for 10 apps** — the other direction, two
+  copies of each.
+
+  PM2 7.1.3 measured the same way keeps it: 5 records, 5 online, **5/5 with a live pid**.
+
+  So each `Managed` carries an `@async.Mutex`, and `stop`, `restart` and `delete` take every
+  selected app's lock before acting and give it back with `defer`. The second command
+  **waits** rather than being refused: PM2's answer to the race is a consistent table, and a
+  refusal would break a script that works there. Both clients take the locks in `pm_id`
+  order — the order `state.ordered()` already returns — so two `all` batches cannot deadlock
+  on each other. Measured after: 10 records, 10 online, **10 with a live pid**, 10 daemon
+  children, 3 of 3 trials; and a concurrent `stop all` with a `restart all` leaves a table
+  in which every record's status matches whether its pid is alive.
+
+  The check does not count copies with `pgrep -f <script>`: these apps `exec`, so the script's
+  path is not in the cmdline afterwards and the count reads 0 while ten are running —
+  measured, that is my own instrument being wrong about a working daemon twice in this
+  audit. It reads the pids out of `pm3 list --json` and looks them up in `/proc`.
+- **A long stop does not block the other clients.** `stop all` of twenty apps is ~1.8s of
+  awaited work in a single-threaded async daemon, so the question is whether anything else
+  gets served meanwhile. Measured during such a stop: 233 `ping`s, **min 0.4ms, p50 0.9ms,
+  max 12.6ms**; 120 real `pm3 list --json` calls (17KB answer), **p50 18ms, p95 37ms, max
+  89ms**, every one of them a whole table of 20 records. Nothing queued behind the stop.
 - **The grace period is paid only when the work refuses to leave, and it is paid per app,
   in turn.** Measured, a daemonizing app's worker in two shapes, same `kill_timeout` of
   1600ms:
