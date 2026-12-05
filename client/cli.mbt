@@ -1427,12 +1427,15 @@ async fn cmd_update() -> Unit {
     return
   }
   wait_for_daemon_exit()
-  // The token dies with the daemon that held it, so this is the one place a
-  // leaked secret can be invalidated — and folding it into `update` means the
-  // sequence after finding `daemon.token` in a backup is a command the operator
-  // already runs, not a new subcommand to remember. It runs after the exit
-  // above: deleting the file while a daemon was still up would leave every
-  // client unable to authenticate until the restart.
+  // `update` is the one place a leaked token can be invalidated, and the reason is that it
+  // deletes the file — not that the daemon died. Measured, the token outlives the process
+  // that wrote it: `pm3 kill` leaves `daemon.token` byte for byte, the next daemon *adopts*
+  // it, and a request carrying the pre-kill token is accepted. That is deliberate (the token
+  // belongs to the directory, which is what lets `pm3 doctor --fix` kill a daemon without
+  // locking every client out), so the invalidation has to be a step of its own, and folding
+  // it into `update` makes the sequence after finding `daemon.token` in a backup a command
+  // the operator already runs. It runs after the exit above: deleting the file while a
+  // daemon was still up would leave every client unable to authenticate until the restart.
   let rotated = try {
     @fs.remove(@pm3.pm3_token_path(), allow_missing=true)
     Ok(())

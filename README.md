@@ -1329,6 +1329,18 @@ purpose: a user who can write the state directory can also replace the token
 file sends its token to whoever is listening — which needs write access to the
 state directory too.
 
+The token outlives the daemon, and that is on purpose. Measured: `pm3 kill` leaves
+`daemon.token` byte for byte, the next daemon adopts it rather than minting a new one, and a
+request carrying the token from **before** the kill is accepted — `scripts/token_probe.py`
+exits 1 on that pair where it expects 0. Adoption is what lets `pm3 doctor --fix` kill a
+daemon without locking every client out, so the token belonging to the directory is
+load-bearing. The invalidation is a step of its own, and it is `pm3 update`: it deletes the
+file between the old daemon's exit and the new one's start, so the old token is refused
+afterwards (measured: `token_probe.py` exits 0 on the pair, old refused and new accepted).
+The consequence has to be said plainly: **`pm3 kill` does not invalidate a leaked token**,
+and neither does a reboot. If `daemon.token` was in a backup, `pm3 update` is the command
+that makes the copy worthless, not `pm3 kill`.
+
 `dump.json` is written `0600` for the same reason: it carries each app's `env`
 verbatim, so the file the daemon uses to remember its process list is also a
 file of the database passwords those apps were started with. It was `0644`
