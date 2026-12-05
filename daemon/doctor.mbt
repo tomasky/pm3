@@ -239,6 +239,38 @@ fn short_size(bytes : Int64) -> String {
 }
 
 ///|
+/// `0600`, the mode the daemon creates and adopts a token with.
+fn private_mode() -> Int32 {
+  let mode : Int32 = 0o600
+  mode
+}
+
+///|
+/// What doctor says about the state directory when it exists and is writable.
+///
+/// Writable is the same authority as replacing `daemon.token`, so a directory other users can
+/// write is a failure rather than a note. Readable-but-not-writable is fine: the token file is
+/// `0600` and a `0755` home under `/srv` is normal.
+fn state_dir_check(home_dir : String) -> Check {
+  let writable_by_others : Int32 = 0o022
+  match file_mode(home_dir) {
+    None => { name: "state dir", state: Ok, detail: "writable", }
+    Some(mode) =>
+      if (mode & writable_by_others) != 0 {
+        {
+          name: "state dir",
+          state: Fail,
+          detail: clamp_detail(
+            "0\{octal(mode)}, so another local user could replace daemon.token; `pm3 doctor --fix` sets 0700",
+          ),
+        }
+      } else {
+        { name: "state dir", state: Ok, detail: "writable, 0\{octal(mode)}", }
+      }
+  }
+}
+
+///|
 /// Everything `pm3 doctor` examines about the state directory.
 ///
 /// The checks are the failures that are silent by nature: a write to a full
@@ -382,7 +414,40 @@ pub async fn run_checks(home : String, survivor : Int32?) -> Array[Check] {
         detail: "missing or too short while a daemon runs; every request is refused",
       }
     } else {
-      { name: "daemon.token", state: Ok, detail: "present", }
+      // Present and long enough is not the same as private. Measured, with a daemon already
+      // running, `chmod 0644 daemon.token` and `chmod 0777` on the home left every row here
+      // saying `ok` — the daemon checks both only at startup, so nothing else would ever
+      // notice. A token file others can read is one they may know, and a directory others
+      // can write is one where they may replace it.
+      match
+        (file_mode(@pm3.pm3_token_path()), file_uid(@pm3.pm3_token_path())) {
+        (Some(mode), Some(uid)) =>
+          if mode != private_mode() {
+            {
+              name: "daemon.token",
+              state: Fail,
+              detail: clamp_detail(
+                "0\{octal(mode)}, so another local user may read it; `pm3 doctor --fix` sets 0600",
+              ),
+            }
+          } else if uid != effective_uid() {
+            {
+              name: "daemon.token",
+              state: Fail,
+              detail: clamp_detail(
+                "owned by uid \{uid}, not by this daemon's user (uid \{effective_uid()}); chmod cannot fix an owner",
+              ),
+            }
+          } else {
+            { name: "daemon.token", state: Ok, detail: "present, 0600", }
+          }
+        _ =>
+          {
+            name: "daemon.token",
+            state: Fail,
+            detail: "present but its mode cannot be read, so it cannot be shown to be private",
+          }
+      }
     },
   )
   // The saved process list: readable, writable, and not empty.
@@ -429,8 +494,7 @@ pub async fn run_checks(home : String, survivor : Int32?) -> Array[Check] {
     })
   } else {
     match dir_writable(home_dir) {
-      Ok(_) =>
-        checks.push({ name: "state dir", state: Ok, detail: "writable", })
+      Ok(_) => checks.push(state_dir_check(home_dir))
       Err(message) =>
         checks.push({
           name: "state dir",

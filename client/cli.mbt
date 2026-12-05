@@ -1284,6 +1284,19 @@ async fn cmd_doctor(args : Array[String]) -> Unit {
     }
   }
   let home = @pm3.pm3_home()
+  if fix {
+    // Repair what doctor reports on *before* asking, so the table a user reads is the state
+    // after the repair and the exit status follows from it — the same rule the orphan branch
+    // below follows. Both are exactly the modes the daemon creates; a `chmod` that fails (the
+    // file belongs to someone else) is left for the table to report, which is why this does
+    // not check its own work.
+    @fs.chmod(home, 0o700) catch {
+      _ => ()
+    }
+    @fs.chmod(@pm3.pm3_token_path(), 0o600) catch {
+      _ => ()
+    }
+  }
   let daemons = @daemon.find_daemons(home)
   let pid_file_pid = @pm3.parse_non_negative_int(
     (@fs.read_file(@pm3.pm3_pid_path()).text() catch { _ => "" }).trim(),

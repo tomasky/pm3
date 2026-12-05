@@ -451,6 +451,23 @@ without it a stop answers `stopped 1 process(es)` and the forked worker keeps th
 which is why the mode is printed at load time too, and not left as a fallback nobody can
 see.
 
+The state directory and the token rows also carry their modes, and say so when they are too
+open:
+
+```
+│ daemon.token │ fail  │ 00644, so another local user may read it; `pm3 doctor --fix` sets 0600  │
+│ state dir    │ fail  │ 00777, so another local user could replace daemon.token; `pm3 doctor --fix` sets 0700 │
+```
+
+The daemon checks both when it starts and refuses an insecure home (see
+[Who may drive the daemon](#who-may-drive-the-daemon)), but a daemon that is already running
+does not look again — measured, `chmod 0777` on the home and `chmod 0644` on the token left
+`doctor` answering `ok` twice and exiting 0. `pm3 doctor --fix` now `chmod`s them back
+(`0700`, `0600`) *before* it asks, so the table it prints is the repaired state and the exit
+status follows from it, the same rule its orphan cleanup follows; it does not restart the
+daemon or touch its apps, and the suite checks the pid and the app afterwards. A token owned
+by another uid is reported and left alone: `chmod` cannot fix an owner.
+
 ### Names, and what the table shows
 
 A name is at most 64 bytes, refused by name rather than cut: `a name is at most 64
