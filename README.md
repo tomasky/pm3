@@ -1329,6 +1329,37 @@ purpose: a user who can write the state directory can also replace the token
 file sends its token to whoever is listening — which needs write access to the
 state directory too.
 
+The directory and the token file are both checked, and the daemon refuses to serve rather
+than serve insecurely. Measured, the hole was a real escalation:
+
+```
+PM3_HOME 0777, owned by root, pm3 run as `nobody`
+  → the chmod 0700 fails with EPERM and was swallowed by `catch { _ => () }`
+  → the daemon serves from a world-writable directory
+user `daemon` rm's daemon.token (allowed: 0777, no sticky bit) and writes its own, 0644
+the daemon dies; its owner restarts it
+  → the next daemon ADOPTS that token (the old check was "long enough to be one of ours")
+user `daemon` asks for a start:
+  → {"ok":true,"msg":"started evil (pm_id 1)"} — a script running as `nobody`
+```
+
+Two refusals close it, and either alone would leave a hole:
+
+| checked at startup | refused when | what the log says |
+| --- | --- | --- |
+| the state directory | other users can write it (`mode & 022`, after a `chmod 0700` attempt) | `refusing to serve: the state directory … is 0777 and cannot be tightened to 0700, so another local user could replace …/daemon.token and drive this daemon` |
+| `daemon.token`, when adopted | it is not `0600`, or not owned by this daemon's user | `the token file is 0644, not 0600, so another local user may know it` |
+
+A readable-but-not-writable directory is not refused: the token file itself is `0600`, and a
+home under `/srv` with the usual `0755` is a normal thing. A refused daemon removes `daemon.port`
+and `daemon.pid` on the way out, so a client does not sit waiting on a socket nobody serves —
+the log is the only place it has to read. The documented remedy works and is checked:
+`chmod 600 daemon.token` (or `pm3 update`) and the same home serves again, which is what keeps
+the refusal a guard rather than a wall. `scripts/test-state-dir-refusal.sh` holds all four
+cases (0777 home refused, 0700 control, 0644 token refused, remedy works); it needs root and
+the `nobody` user and skips out loud if either is missing. Against the pre-fix build it fails
+with `a 0777 state directory was served from silently`.
+
 The token outlives the daemon, and that is on purpose. Measured: `pm3 kill` leaves
 `daemon.token` byte for byte, the next daemon adopts it rather than minting a new one, and a
 request carrying the token from **before** the kill is accepted — `scripts/token_probe.py`

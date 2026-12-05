@@ -28,7 +28,13 @@ pub async fn delete_managed(DaemonState, Managed) -> Unit
 
 pub async fn dir_writable(String) -> Result[Unit, String]
 
+pub fn effective_uid() -> Int32
+
 pub async fn escalate_stop(DaemonState, HaltPlan) -> Unit
+
+pub fn file_mode(String) -> Int32?
+
+pub fn file_uid(String) -> Int32?
 
 pub async fn finalize_stop(DaemonState, HaltPlan, Int64, save? : Bool) -> Unit
 
@@ -53,6 +59,12 @@ pub fn pid_alive(Int32) -> Bool
 pub async fn pid_is_running(Int32) -> Bool
 
 pub fn pm3_clk_tck() -> Int32
+
+pub fn pm3_file_mode(Bytes) -> Int32
+
+pub fn pm3_file_uid(Bytes) -> Int32
+
+pub fn pm3_geteuid() -> Int32
 
 pub fn pm3_getpid() -> Int32
 

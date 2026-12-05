@@ -675,6 +675,27 @@ async fn dispatch(
 }
 
 ///|
+/// Why an existing token file must not be adopted, if it must not be.
+fn token_refusal(path : String) -> String? {
+  let private : Int32 = 0o600
+  match (file_mode(path), file_uid(path)) {
+    (Some(mode), Some(uid)) =>
+      if mode != private {
+        Some(
+          "the token file is 0\{octal(mode)}, not 0600, so another local user may know it",
+        )
+      } else if uid != effective_uid() {
+        Some(
+          "the token file is owned by uid \{uid}, not by this daemon\'s user (uid \{effective_uid()})",
+        )
+      } else {
+        None
+      }
+    _ => Some("the token file\'s mode cannot be read")
+  }
+}
+
+///|
 /// The token for this state directory: the one already there, or a fresh one.
 ///
 /// Adopted rather than replaced, because the token belongs to the directory and
@@ -682,16 +703,84 @@ async fn dispatch(
 /// own, so the moment `pm3 doctor --fix` killed the one whose token won the
 /// race, the survivor answered no client — every command was refused by the
 /// daemon that was left.
-async fn load_or_create_token() -> String? {
-  let existing = (@fs.read_file(@pm3.pm3_token_path()).text() catch { _ => "" })
+
+///|
+/// Permission bits as octal, for a log line: `0700`, `0777`, `0644`.
+fn octal(mode : Int32) -> String {
+  let buf = StringBuilder()
+  let digits = "01234567"
+  let mut shift = 9
+  while shift >= 0 {
+    let digit = (mode >> shift) & 7
+    buf.write_string(digits.exact_view(start=digit, end=digit + 1).to_owned())
+    shift = shift - 3
+  }
+  buf.to_string()
+}
+
+///|
+/// The state directory has to be one no other local user can write to, because writing it
+/// is the authority to replace `daemon.token` — which is the authority to drive this daemon.
+///
+/// Measured, `/tmp` style home (`0777`, owned by root) with pm3 run as `nobody`: the
+/// `chmod 0700` failed with `EPERM` and the failure was swallowed by `catch { _ => () }`, so
+/// the daemon served from a world-writable directory. A second user (`daemon`) then unlinked
+/// `daemon.token`, wrote its own `0644` one, waited for the next daemon start — and the next
+/// daemon **adopted** it: `{"ok":true,"msg":"started evil (pm_id 1)"}`, a script running as
+/// `nobody` with another user's bytes. Group- or world-writable is therefore a refusal, not a
+/// warning: nothing downstream can make the token trustworthy again.
+///
+/// Readable-but-not-writable is not refused: the token file itself is `0600`, so a directory
+/// that others can list does not leak it, and refusing there would break a home under `/srv`
+/// with the usual `0755`.
+fn state_dir_reason(home : String, mode : Int32) -> String? {
+  let writable_by_others : Int32 = 0o022
+  if (mode & writable_by_others) != 0 {
+    Some(
+      "refusing to serve: the state directory \{home} is 0\{octal(mode)} and cannot be tightened to 0700, so another local user could replace \{@pm3.pm3_token_path()} and drive this daemon",
+    )
+  } else {
+    None
+  }
+}
+
+///|
+async fn insecure_state_dir() -> String? {
+  let home = @pm3.pm3_home()
+  @fs.chmod(home, 0o700) catch {
+    _ => ()
+  }
+  match file_mode(home) {
+    None =>
+      Some(
+        "refusing to serve: cannot read the mode of the state directory \{home}, so it cannot be shown to be private",
+      )
+    Some(mode) => state_dir_reason(home, mode)
+  }
+}
+
+///|
+/// The token for this state directory: the one already there, or a fresh one.
+///
+/// A token is adopted only when it is `0600` and owned by this daemon's user. Measured, a
+/// token file another user left behind with mode `0644` was adopted like any other, because
+/// the old check was "long enough to be one of ours" — and a token the whole machine can read
+/// is a token the whole machine knows.
+async fn load_or_create_token() -> Result[String, String] {
+  let path = @pm3.pm3_token_path()
+  let existing = (@fs.read_file(path).text() catch { _ => "" })
     .trim()
     .to_owned()
   if existing.length() >= 32 {
-    return Some(existing)
+    match token_refusal(path) {
+      Some(reason) => return Err(reason)
+      None => ()
+    }
+    return Ok(existing)
   }
   // First daemon for this home, or a token too short to be one of ours.
   match new_token() {
-    None => None
+    None => Err("cannot read 32 bytes from /dev/urandom")
     Some(token) =>
       // The file decides who may drive this home, so it is created `0600` in
       // the same call that creates it — a write-then-chmod leaves a window
@@ -703,9 +792,9 @@ async fn load_or_create_token() -> String? {
           create_mode=@fs.CreateOrTruncate,
           permission=0o600,
         )
-        Some(token)
+        Ok(token)
       } catch {
-        _ => None
+        e => Err("cannot write it: \{e}")
       }
   }
 }
@@ -1003,17 +1092,27 @@ pub async fn run_daemon() -> Unit {
     // The state directory is the credential: the token inside it is `0600`
     // and the directory is `0700`, so a local user who cannot read them cannot
     // drive this daemon, even though they can reach `127.0.0.1`.
+    match insecure_state_dir() {
+      Some(reason) => {
+        daemon_log(reason)
+        // A port file left by a predecessor would send clients to a socket nobody is
+        // listening on, which reads as "the daemon is wedged" rather than "this daemon
+        // refused to start" — the log is where the reason lives, and it should be the only
+        // thing they have to read.
+        @fs.remove(@pm3.pm3_port_path(), allow_missing=true)
+        @fs.remove(@pm3.pm3_pid_path(), allow_missing=true)
+        return
+      }
+      None => ()
+    }
     let token = match load_or_create_token() {
-      Some(token) => token
-      None => {
+      Ok(token) => token
+      Err(reason) => {
         daemon_log(
-          "cannot establish \{@pm3.pm3_token_path()}: refusing to accept commands that cannot be authenticated",
+          "cannot establish \{@pm3.pm3_token_path()}: \{reason}; refusing to accept commands that cannot be authenticated",
         )
         return
       }
-    }
-    @fs.chmod(@pm3.pm3_home(), 0o700) catch {
-      _ => ()
     }
     state.token = token
     // Atomic: `O_TRUNC` then write leaves an empty file between the two steps,

@@ -147,3 +147,46 @@ pub extern "C" fn pm3_prctl_set_child_subreaper() -> Int32 = "pm3_prctl_set_chil
 /// supervisor reports a crash it never saw. This is only called for a pid `/proc`
 /// says is our zombie and no supervisor owns.
 pub extern "C" fn pm3_reap_pid(pid : Int32) -> Int32 = "pm3_reap_pid"
+
+///|
+/// The permission bits of `path`, or `None` when it cannot be stated.
+///
+/// Read from `stat(2)` rather than a MoonBit file API because the question is about
+/// *someone else's* file: whether a `daemon.token` found on disk is the one this daemon
+/// writes (`0600`, owned by us) or one another local user left there.
+pub fn file_mode(path : String) -> Int32? {
+  let mode = pm3_file_mode(@utf8.encode(path))
+  if mode < 0 {
+    None
+  } else {
+    Some(mode)
+  }
+}
+
+///|
+/// The owner uid of `path`, or `None` when it cannot be stated.
+pub fn file_uid(path : String) -> Int32? {
+  let uid = pm3_file_uid(@utf8.encode(path))
+  if uid < 0 {
+    None
+  } else {
+    Some(uid)
+  }
+}
+
+///|
+/// Effective uid of this process.
+pub fn effective_uid() -> Int32 {
+  pm3_geteuid()
+}
+
+///|
+#borrow(path)
+pub extern "C" fn pm3_file_mode(path : Bytes) -> Int32 = "pm3_file_mode"
+
+///|
+#borrow(path)
+pub extern "C" fn pm3_file_uid(path : Bytes) -> Int32 = "pm3_file_uid"
+
+///|
+pub extern "C" fn pm3_geteuid() -> Int32 = "pm3_geteuid"

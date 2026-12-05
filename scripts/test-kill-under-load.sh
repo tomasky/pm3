@@ -204,7 +204,13 @@ done
 wait_until 20000 settled || fail "resurrect after the storm did not settle"
 apps=$("$PM3" list --json 2>/dev/null | python3 -c 'import json,sys; print(len(json.load(sys.stdin)))')
 [ "$apps" = "20" ] || fail "resurrect brought back $apps of 20 apps after the storm"
-[ "$(psx probes)" = "20" ] || fail "resurrect left $(psx probes) of 20 apps running"
+# Polled, not sampled once: `resurrect` returns as soon as the supervisors are launched, and
+# the apps come online a moment later. Measured, a single read here caught 17 of 20 and
+# reported it as "resurrect left 17 of 20 running" — a sample of work in flight, which is the
+# same mistake this audit keeps finding in the product's own probes.
+all_probes_up() { [ "$(psx probes)" = "20" ]; }
+wait_until 20000 all_probes_up ||
+  fail "resurrect left $(psx probes) of 20 apps running after 20s (table: $("$PM3" list --json 2>/dev/null | python3 -c 'import json,sys; print(", ".join("%s %s pid=%s" % (x["name"], x["status"], x["pid"]) for x in json.load(sys.stdin)))' 2>/dev/null))"
 echo "  resurrect after the storm brought back 20 apps, all running"
 
 kill_everything

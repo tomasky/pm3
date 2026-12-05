@@ -15,6 +15,7 @@
 #include <stdint.h>
 #include <string.h>
 #include <sys/prctl.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <sys/utsname.h>
 #include <time.h>
@@ -199,4 +200,36 @@ void pm3_reopen_stderr(moonbit_bytes_t path) {
     dup2(fd, STDERR_FILENO);
     close(fd);
   }
+}
+
+/* Permission bits of `path`, or -1 when it cannot be stated.
+ *
+ * The daemon needs this to tell a `daemon.token` it wrote (`0600`) from one that was put
+ * there by someone else: a token file the whole machine can read is a token the whole
+ * machine knows, and adopting it hands the daemon to whoever wrote it. Measured, a
+ * world-writable state directory let a second user replace the file with a `0644` one
+ * between two daemon starts, and the next daemon adopted it. */
+MOONBIT_FFI_EXPORT
+int32_t pm3_file_mode(unsigned char *path) {
+  struct stat st;
+  if (stat((const char *)path, &st) != 0) {
+    return -1;
+  }
+  return (int32_t)(st.st_mode & 07777);
+}
+
+/* Owner uid of `path`, or -1 when it cannot be stated. */
+MOONBIT_FFI_EXPORT
+int32_t pm3_file_uid(unsigned char *path) {
+  struct stat st;
+  if (stat((const char *)path, &st) != 0) {
+    return -1;
+  }
+  return (int32_t)st.st_uid;
+}
+
+/* The daemon's effective uid: the owner a token file has to have to be ours. */
+MOONBIT_FFI_EXPORT
+int32_t pm3_geteuid(void) {
+  return (int32_t)geteuid();
 }
