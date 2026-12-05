@@ -42,6 +42,52 @@ daemon_count() {
   pgrep -f -c "God Daemon \($PM3_HOME\)" || true
 }
 
+# Pids of the daemons for this home, exact: a process whose `argv[0]` is
+# `PM3 v<version>: God Daemon (<home>)`.
+#
+# This exists because four other ways to ask the question were measured wrong on this box:
+#
+#   `pgrep -f "God Daemon ($PM3_HOME)"` — the parentheses are a regex group, so the pattern
+#   asks for `God Daemon ` followed by the path with **no** bracket before it. It matches
+#   nothing, which is why a suite's cleanup trap never killed its daemon.
+#
+#   `ps | awk -v a="God Daemon ($PM3_HOME)" ...` — `ps` lists the `awk` doing the matching,
+#   and its own command line contains the pattern, so the count is never zero. Measured with
+#   `PM3_HOME` set to a directory that never existed: it answered "1 daemon".
+#
+#   adding `index($0, "PM3 v") > 0` as a guard — the guard is in the awk program text, so
+#   `ps` shows that too, and the guard matches itself. Measured, it reported two daemons for
+#   one, 3 trials of 3, while `ps | grep -F "$PM3_HOME"` listed exactly one.
+#
+#   `pgrep -c` — counts zombies, and this container's pid 1 does not reap them.
+#
+# `argv[0]` is compared whole, so nothing here can match a command line that merely mentions
+# a daemon. Names are produced through the top-level `pm3_daemon_pids`.
+daemon_pids() {
+  python3 - "$PM3_HOME" <<'PY'
+import os, sys
+suffix = "God Daemon (%s)" % sys.argv[1]
+pids = []
+for entry in os.listdir("/proc"):
+    if not entry.isdigit():
+        continue
+    try:
+        argv0 = open("/proc/%s/cmdline" % entry, "rb").read().split(b"\0")[0].decode()
+    except OSError:
+        continue
+    if argv0.startswith("PM3 v") and argv0.endswith(suffix):
+        pids.append(entry)
+print(" ".join(sorted(pids, key=int)))
+PY
+}
+
+# How many daemons for this home. `set --` with no output yields `$#` = 0.
+daemon_count_exact() {
+  # shellcheck disable=SC2046  # the word splitting is the point: one pid per word
+  set -- $(daemon_pids)
+  echo $#
+}
+
 # How many copies of an app are running. The full path is passed in, so only the
 # copies carry it — the shell running the suite does not, because the path lives
 # in a variable.

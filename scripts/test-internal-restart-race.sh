@@ -44,7 +44,22 @@ PM3=${1:-_build/native/release/build/cmd/pm3/pm3.exe}
 
 work=$(mktemp -d)
 export PM3_HOME="$work/home"
-trap 'pkill -9 -f "God Daemon ($PM3_HOME)" 2>/dev/null || true; pkill -9 -f "$work" 2>/dev/null || true; rm -rf "$work"' EXIT
+# Kill the daemon by pid, from `ps`: `pkill -f "God Daemon ($PM3_HOME)"` does not
+# work and never did — the parentheses are a regex group, so the pattern asks for
+# "God Daemon " followed by the path with no bracket before it, and matches nothing.
+# Measured, a suite that failed still had its daemon running afterwards and the next
+# run read it as a leftover of its own and failed on that instead.
+cleanup() {
+  local d
+  # shellcheck disable=SC2009  # `pgrep -f "God Daemon ($PM3_HOME)"` is the broken form
+  for d in $(ps -eo pid=,args= | grep -F 'God Daemon (' | grep -F "$PM3_HOME" |
+    grep -v grep | awk '{print $1}'); do
+    kill -9 "$d" 2>/dev/null || true
+  done
+  pkill -9 -f "$work" 2>/dev/null || true
+  rm -rf "$work"
+}
+trap cleanup EXIT
 
 # shellcheck source=scripts/lib.sh
 . "$(dirname "$0")/lib.sh"

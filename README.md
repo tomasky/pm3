@@ -900,6 +900,37 @@ When both day-of-month and day-of-week are restricted, the schedule fires if
   a subreaper. The same binaries read 1 at rest. The count is now the app's *root*
   processes — children whose cmdline names the app's script. Measured against the pre-lock
   build, that count is **7 for one app**: the suite has teeth for the bug the lock fixed.
+- **A `resurrect` that cannot start every app says so and exits non-zero.** Measured, 20
+  apps with one script deleted while the daemon was down:
+
+  ```
+  exit=0   resurrected 20 process(es)
+  20 records, 19 online, 19 live
+  a7: status=errored exit=127 restarts=16
+  ```
+
+  The count was of the apps it *tried*, the sixteenth launch of a file that is not there was
+  in the log, and the script that read `pm3 resurrect && …` went on. In the other half of the
+  same case the daemon knew: a deleted *interpreter* printed `could not resolve via-interp:
+  Interpreter … is NOT AVAILABLE in PATH` and still exited 0.
+
+  PM2 7.1.3 measured the same way is worse, not better: exit 0, `Process … restored`, and the
+  app listed **`online` with `pid N/A`** — a record saying that a process which does not exist
+  is running. So this is not a case of matching the model.
+
+  Now `resolve_start_spec` also checks that the script resolves — a persisted record keeps the
+  interpreter it was started with, so the old code only ever asked `which bash` and never
+  looked at the file — and the handler answers `Response::failure` when anything could not be
+  started. Measured after:
+
+  ```
+  exit=1  pm3: resurrected 19 process(es); could not start a7: Script not found: …
+          19 of 20 came up; a7 is stopped, restarts=0
+  ```
+
+  `scripts/test-resurrect-missing.sh` holds the script case, the interpreter case and the
+  control (nothing missing → exit 0, all 21 up). The crash loop is gone because the record is
+  refused instead of launched.
 - **`kill` arrives while a client is driving the same apps: the daemon it answered dies.**
   Measured, 20 apps: `pm3 kill` alone → daemon gone in **283–500ms**, pid file removed, 0 app
   processes. `kill` 50ms into a `restart all` → both exit 0, and the end state was **one new

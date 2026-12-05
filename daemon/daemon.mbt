@@ -624,8 +624,13 @@ async fn dispatch(
       if failures.length() == 0 {
         @pm3.Response::success(message)
       } else {
-        @pm3.Response::success(
-          message + "; could not resolve " + failures.join(", "),
+        // A failure, not a success with a footnote. Measured, an app whose interpreter or
+        // script was gone left this command at **exit 0** while printing that it could not
+        // start it, so `pm3 resurrect && …` went on as if the list were back. PM2 7.1.3
+        // measured the same way is worse: exit 0, `Process … restored`, and the app listed
+        // `online` with `pid N/A`. The count stays first, because what did start did start.
+        @pm3.Response::failure(
+          message + "; could not start " + failures.join(", "),
         )
       }
     }

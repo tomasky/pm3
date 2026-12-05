@@ -336,6 +336,16 @@ pub async fn resolve_start_spec(app : @pm3.App) -> Result[Unit, String] {
       None => ()
     }
   }
+  // The interpreter can be found and the script still be gone. A *persisted* record keeps
+  // the interpreter it was started with, so the branch above never looks at the script:
+  // measured, a deleted script whose record already said `interpreter: bash` resolved fine,
+  // crash-looped sixteen times with `exit 127`, and `pm3 resurrect` answered
+  // `resurrected 20 process(es)` for nineteen that came up. Checked here, it is one message
+  // and one reason. `resolve_script` also accepts a bare command name (`pm3 start node`),
+  // which is the shape an app started without a path already has.
+  if resolve_script(app.script, app.cwd) is None {
+    return Err(missing_script_message(app))
+  }
   if interpreter != "none" {
     let found = which(interpreter)
     if found is None {
