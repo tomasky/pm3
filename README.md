@@ -900,6 +900,26 @@ When both day-of-month and day-of-week are restricted, the schedule fires if
   a subreaper. The same binaries read 1 at rest. The count is now the app's *root*
   processes — children whose cmdline names the app's script. Measured against the pre-lock
   build, that count is **7 for one app**: the suite has teeth for the bug the lock fixed.
+- **`update` does not claim success when the list did not come back.** `update` is `save` →
+  `kill` → rotate the token → start a daemon → `resurrect`, and the apps are all stopped at
+  the moment the last step runs, so it is the one command where a quiet failure costs the
+  whole list. Measured before the resurrect fix, with one script deleted: `update` printed
+  `>>>>>>>>>> pm3 updated` and exited **0** with an app gone, because the `resurrect` under
+  it answered `resurrected 4 process(es)` for four that came up, successfully.
+
+  Measured now, 5 apps, `a3.sh` deleted before the update:
+
+  ```
+  exit=1  pm3: resurrected 4 process(es); could not start a3: Script not found: …
+          5 records, 4 online, 4 live — a3 stopped, 0 launches against the missing file
+          "pm3 updated" printed 0 times
+  ```
+
+  and the happy path: exit 0, daemon pid **changed**, token **rotated** (update is where a
+  leaked token is supposed to die), 5 of 5 back with new pids. `scripts/test-update-partial.sh`
+  holds all three — happy, partial, and the control where the script comes back. Against the
+  pre-fix build it fails with `update exited 0 with a3 gone: the list is not back and the
+  report says it is`.
 - **A `resurrect` that cannot start every app says so and exits non-zero.** Measured, 20
   apps with one script deleted while the daemon was down:
 
@@ -965,7 +985,7 @@ When both day-of-month and day-of-week are restricted, the schedule fires if
   Two instruments to read this needed, both wrong first. `pm3 list` with no daemon **spawns
   one**, so a poll loop built on it resurrects the daemon it is checking for — measured, that
   read "still alive after 80s" three times about a daemon that was gone, and the check reads
-  `/proc` now. And the daemon's `argv[0]` is the whole `PM3 v0.2.2: God Daemon (<home>)`
+  `/proc` now. And the daemon's `argv[0]` is the whole `PM3 v<version>: God Daemon (<home>)`
   string, not a name plus an argument: matching `argv[1]` found 0 daemons and the suite
   failed `the 20 apps never came up` while twenty were running.
 - **A long stop does not block the other clients.** `stop all` of twenty apps is ~2s of

@@ -102,7 +102,7 @@ for p in os.listdir("/proc"):
         continue
     pid = int(p)
     a = argv(pid)
-    # `PM3 v0.2.2: God Daemon (<home>)` is one argv[0], not a name plus an argument.
+    # `PM3 v0.3.1: God Daemon (<home>)` is one argv[0], not a name plus an argument.
     if a and a[0].startswith("PM3 v") and "God Daemon (%s)" % home in a[0]:
         daemons.append(pid)
     elif a and a[0].startswith("probe-a") and a[0][7:].isdigit():

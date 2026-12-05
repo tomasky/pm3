@@ -5,7 +5,7 @@
 
 name = "kupas/pm3"
 
-version = "0.2.2"
+version = "0.3.1"
 
 readme = "README.md"
 
