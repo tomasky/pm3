@@ -1346,36 +1346,37 @@ purpose: a user who can write the state directory can also replace the token
 file sends its token to whoever is listening — which needs write access to the
 state directory too.
 
-The directory and the token file are both checked, and the daemon refuses to serve rather
-than serve insecurely. Measured, the hole was a real escalation:
+What a state directory other users can write actually buys them was measured, and it is not
+the directory — it is the two files in it, both of them content:
 
 ```
 PM3_HOME 0777, owned by root, pm3 run as `nobody`
-  → the chmod 0700 fails with EPERM and was swallowed by `catch { _ => () }`
-  → the daemon serves from a world-writable directory
-user `daemon` rm's daemon.token (allowed: 0777, no sticky bit) and writes its own, 0644
-the daemon dies; its owner restarts it
-  → the next daemon ADOPTS that token (the old check was "long enough to be one of ours")
-user `daemon` asks for a start:
-  → {"ok":true,"msg":"started evil (pm_id 1)"} — a script running as `nobody`
+  the chmod 0700 fails with EPERM and was swallowed by `catch { _ => () }`
+user `daemon` rm's daemon.token (0777, no sticky bit) and writes its own, 0644
+  the daemon is restarted → it ADOPTED that token ("long enough to be one of ours")
+  → user `daemon` starts a process: {"ok":true,"msg":"started evil (pm_id 1)"}, running as `nobody`
+user `daemon` builds a genuine dump in its own home and copies it over the victim's after
+the victim's daemon died hard
+  → the next daemon started the attacker's script, with the victim's privileges
 ```
 
-Two refusals close it, and either alone would leave a hole:
+The first attempt at this refused to serve from such a directory, and that was too broad: a
+container volume owned by another uid is a normal way to lose a service, and refusing the
+directory is not what closes either hole. So the daemon **serves** from it, with a warning in
+its log, and refuses the two files on their own terms:
 
-| checked at startup | refused when | what the log says |
+| checked | refused when | what the log says |
 | --- | --- | --- |
-| the state directory | other users can write it (`mode & 022`, after a `chmod 0700` attempt) | `refusing to serve: the state directory … is 0777 and cannot be tightened to 0700, so another local user could replace …/daemon.token and drive this daemon` |
-| `daemon.token`, when adopted | it is not `0600`, or not owned by this daemon's user | `the token file is 0644, not 0600, so another local user may know it` |
+| `daemon.token`, when adopted | not `0600`, or not owned by this daemon's user | `the token file is 0644, not 0600, so another local user may know it` / `the token file exists but cannot be read …, so it is not this daemon's` |
+| `dump.json`, when loaded | owned by another uid (the mode only warns: a private file this user wrote `0644` is lax, not forged) | `ignoring …/dump.json: it is owned by uid 1, not by this daemon's user (uid 65534), so another account wrote it; starting with an empty process list` |
+| the directory itself | never — it is a `warning:` line and a `pm3 doctor` failure | `warning: the state directory … is 0777 and cannot be tightened to 0700 …` |
 
-A readable-but-not-writable directory is not refused: the token file itself is `0600`, and a
-home under `/srv` with the usual `0755` is a normal thing. A refused daemon removes `daemon.port`
-and `daemon.pid` on the way out, so a client does not sit waiting on a socket nobody serves —
-the log is the only place it has to read. The documented remedy works and is checked:
-`chmod 600 daemon.token` (or `pm3 update`) and the same home serves again, which is what keeps
-the refusal a guard rather than a wall. `scripts/test-state-dir-refusal.sh` holds all four
-cases (0777 home refused, 0700 control, 0644 token refused, remedy works); it needs root and
-the `nobody` user and skips out loud if either is missing. Against the pre-fix build it fails
-with `a 0777 state directory was served from silently`.
+Measured after: a `0777` home serves and the app runs; a planted `0600` token owned by another
+user starts no daemon; a planted dump starts nothing (`resurrected 0 process(es)`); a `0700` home
+owned by the daemon's user is quiet and `doctor` is clean. `scripts/test-state-dir-security.sh`
+holds those four, and needs root and the `nobody` user — it says SKIP out loud otherwise.
+Against the pre-fix build it fails at the control, because that build served from a `0777` home
+without saying anything.
 
 The token outlives the daemon, and that is on purpose. Measured: `pm3 kill` leaves
 `daemon.token` byte for byte, the next daemon adopts it rather than minting a new one, and a

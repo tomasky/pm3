@@ -737,7 +737,7 @@ fn state_dir_reason(home : String, mode : Int32) -> String? {
   let writable_by_others : Int32 = 0o022
   if (mode & writable_by_others) != 0 {
     Some(
-      "refusing to serve: the state directory \{home} is 0\{octal(mode)} and cannot be tightened to 0700, so another local user could replace \{@pm3.pm3_token_path()} and drive this daemon",
+      "warning: the state directory \{home} is 0\{octal(mode)} and cannot be tightened to 0700, so another local user can replace files in it; the token and the dump are refused when they are not this user's, and `pm3 doctor` reports this directory",
     )
   } else {
     None
@@ -745,16 +745,13 @@ fn state_dir_reason(home : String, mode : Int32) -> String? {
 }
 
 ///|
-async fn insecure_state_dir() -> String? {
+async fn state_dir_warning() -> String? {
   let home = @pm3.pm3_home()
   @fs.chmod(home, 0o700) catch {
     _ => ()
   }
   match file_mode(home) {
-    None =>
-      Some(
-        "refusing to serve: cannot read the mode of the state directory \{home}, so it cannot be shown to be private",
-      )
+    None => None
     Some(mode) => state_dir_reason(home, mode)
   }
 }
@@ -768,9 +765,22 @@ async fn insecure_state_dir() -> String? {
 /// is a token the whole machine knows.
 async fn load_or_create_token() -> Result[String, String] {
   let path = @pm3.pm3_token_path()
-  let existing = (@fs.read_file(path).text() catch { _ => "" })
-    .trim()
-    .to_owned()
+  let read : Result[String, String] = Ok(@fs.read_file(path).text()) catch {
+    e => Err(e.to_string())
+  }
+  let existing = match read {
+    Ok(text) => text.trim().to_owned()
+    Err(message) =>
+      if (@fs.exists(path) catch { _ => false }) {
+        // It is there and this daemon cannot read it: a file belonging to another account is
+        // the shape of the measured attack, and "cannot write it" is the wrong explanation.
+        return Err(
+          "the token file exists but cannot be read (\{message}), so it is not this daemon's",
+        )
+      } else {
+        ""
+      }
+  }
   if existing.length() >= 32 {
     match token_refusal(path) {
       Some(reason) => return Err(reason)
@@ -1092,17 +1102,15 @@ pub async fn run_daemon() -> Unit {
     // The state directory is the credential: the token inside it is `0600`
     // and the directory is `0700`, so a local user who cannot read them cannot
     // drive this daemon, even though they can reach `127.0.0.1`.
-    match insecure_state_dir() {
-      Some(reason) => {
-        daemon_log(reason)
-        // A port file left by a predecessor would send clients to a socket nobody is
-        // listening on, which reads as "the daemon is wedged" rather than "this daemon
-        // refused to start" — the log is where the reason lives, and it should be the only
-        // thing they have to read.
-        @fs.remove(@pm3.pm3_port_path(), allow_missing=true)
-        @fs.remove(@pm3.pm3_pid_path(), allow_missing=true)
-        return
-      }
+    // A directory other users can write is a warning, not a refusal. What it buys them is the
+    // ability to replace `daemon.token` or `dump.json`, and both of those are now refused on
+    // their own terms — the token when it is adopted, the dump when it is loaded — so a home
+    // this daemon cannot tighten (a container volume owned by another uid is the usual one)
+    // still serves instead of locking its owner out. Measured, this is not a quiet hole: with
+    // the file checks in place, a planted `0644` token and a planted `dump.json` are both
+    // rejected, and `pm3 doctor` still reports the directory as a failure.
+    match state_dir_warning() {
+      Some(warning) => daemon_log(warning)
       None => ()
     }
     let token = match load_or_create_token() {

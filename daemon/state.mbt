@@ -213,6 +213,26 @@ pub async fn DaemonState::load(self : DaemonState) -> Unit {
   if !exists {
     return
   }
+  // A process list another account wrote is not this daemon's list, and it is executable
+  // content: every record carries a script to launch. Measured, with the state directory
+  // world-writable and a daemon that died hard, a second user copied its own `dump.json` over
+  // this one and the next daemon started the attacker's script as the victim's user. The owner
+  // is the test, not the mode: a `0644` dump this user wrote is lax but not a forgery, and it is
+  // rewritten `0600` by the next save.
+  match (file_uid(path), file_mode(path)) {
+    (Some(uid), Some(mode)) =>
+      if uid != effective_uid() {
+        daemon_log(
+          "ignoring \{path}: it is owned by uid \{uid}, not by this daemon's user (uid \{effective_uid()}), so another account wrote it; starting with an empty process list",
+        )
+        return
+      } else if mode != 0o600 {
+        daemon_log(
+          "\{path} is 0\{octal(mode)} rather than 0600; it is this user's, so it is loaded, and the next save writes it 0600",
+        )
+      }
+    _ => ()
+  }
   let text_result : Result[String, String] = Ok(@fs.read_file(path).text()) catch {
     e => Err(e.to_string())
   }
