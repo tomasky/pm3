@@ -45,7 +45,7 @@ work=$(mktemp -d)
 export PM3_HOME="$work/home"
 mnt="$work/disk"
 app="$work/fast-$$.sh"
-trap '$SUDO umount "$mnt" 2>/dev/null || true; pkill -9 -f "God Daemon ($PM3_HOME)" 2>/dev/null || true; pkill -9 -f "$app" 2>/dev/null || true; rm -rf "$work"' EXIT
+trap 'cleanup_work "$work"' EXIT
 
 # shellcheck source=scripts/lib.sh
 . "$(dirname "$0")/lib.sh"

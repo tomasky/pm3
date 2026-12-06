@@ -25,7 +25,7 @@ FLOOD=${PM3_TEST_FLOOD:-200}
 work=$(mktemp -d)
 export PM3_HOME="$work/home"
 app="$work/app-$$.sh"
-trap 'pkill -f "God Daemon ($PM3_HOME)" 2>/dev/null || true; rm -rf "$work"' EXIT
+trap 'cleanup_work "$work"' EXIT
 
 # shellcheck source=scripts/lib.sh
 . "$(dirname "$0")/lib.sh"

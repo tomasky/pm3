@@ -191,3 +191,32 @@ write_sleep_app() {
   printf '#!/bin/sh\nwhile :; do sleep 1; done\n' >"$1"
   chmod +x "$1"
 }
+
+# --- removing a suite's work tree -------------------------------------------
+
+# Kill everything a suite started and remove its tree, without racing the processes that are
+# still writing into it.
+#
+# Measured in a full e2e run: `test-state-permissions` passed every assertion and failed anyway,
+# because its `trap` sent a signal and removed the directory in the same breath — the daemon
+# wrote `pm3.log` between the directory scan and the unlink, `rm` answered "Directory not empty",
+# and bash takes the trap's status as the script's. The wait is what makes the removal safe; the
+# `|| true` is what stops a leftover directory from failing a suite that has already said OK.
+cleanup_work() {
+  local work=${1:?cleanup_work needs the work tree}
+  local d wait_left=50
+  # `-F`, because the daemon's title carries parentheses that `grep` would read as a group.
+  pkill -9 -f "God Daemon ($work/home)" 2>/dev/null || true
+  while [ "$wait_left" -gt 0 ]; do
+    # `|| true`: a `grep` that finds nothing returns 1, and under `pipefail` that would end a
+    # trap that begins with a failed command substitution.
+    # shellcheck disable=SC2009  # `pgrep -f "God Daemon (…)"` reads the parens as a regex group
+    d=$(ps -eo args= 2>/dev/null | grep -F "God Daemon ($work/home)" | grep -v grep || true)
+    [ -z "$d" ] && break
+    wait_left=$((wait_left - 1))
+    sleep 0.05
+  done
+  # Everything else the suite started names its own path, which lives under `$work`.
+  pkill -9 -f "$work" 2>/dev/null || true
+  rm -rf "$work" 2>/dev/null || true
+}

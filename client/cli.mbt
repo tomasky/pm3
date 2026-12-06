@@ -1291,10 +1291,20 @@ async fn cmd_config_apps(args : Array[String]) -> Unit {
     }
     Ok(Some(path)) => path
     Ok(None) => {
-      print_line(
-        "no config file found in this directory or \{@pm3.pm3_home()};" +
-        " pass --config <file> to name one, or write a pm3.toml describing the apps",
-      )
+      if json {
+        // `--json` asked for machine output. Measured, this printed a prose sentence on stdout
+        // with **exit 0**, so `pm3 config apps --json | jq` failed to parse something pm3 had
+        // called success — and a script cannot tell "no config file" from "a config with no
+        // apps". Empty stdout and a failure, with the reason on stderr, is the pair to keep.
+        print_error(
+          "pm3: no config file found in this directory or \{@pm3.pm3_home()}; pass --config <file> to name one",
+        )
+      } else {
+        print_line(
+          "no config file found in this directory or \{@pm3.pm3_home()};" +
+          " pass --config <file> to name one, or write a pm3.toml describing the apps",
+        )
+      }
       return
     }
   }

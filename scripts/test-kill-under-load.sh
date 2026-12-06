@@ -47,6 +47,11 @@ PM3=${1:-_build/native/release/build/cmd/pm3/pm3.exe}
 
 work=$(mktemp -d)
 export PM3_HOME="$work/home"
+# Every probe this run starts carries the run's own name, so a probe left behind by an earlier
+# run cannot be counted as one of these twenty. Measured, the counts were global before this and
+# a leftover from a killed run made "20 app processes for 20 apps" fail while all twenty were up.
+probe_tag=$(basename "$work")
+export PM3_PROBE_TAG="$probe_tag"
 # Kill the daemon by pid, from `ps`: `pkill -f "God Daemon ($PM3_HOME)"` does not
 # work and never did — the parentheses are a regex group, so the pattern asks for
 # "God Daemon " followed by the path with no bracket before it, and matches nothing.
@@ -59,7 +64,7 @@ cleanup() {
     grep -v grep | awk '{print $1}'); do
     kill -9 "$d" 2>/dev/null || true
   done
-  pkill -9 -f "^probe-a" 2>/dev/null || true
+  pkill -9 -f "^pm3probe-$probe_tag-" 2>/dev/null || true
   rm -rf "$work"
 }
 trap cleanup EXIT
@@ -95,7 +100,20 @@ def ppid(pid):
         pass
     return 0
 
+def exe(pid):
+    try:
+        return os.readlink("/proc/%d/exe" % pid)
+    except OSError:
+        return ""
+
 home = os.environ["PM3_HOME"]
+tag = os.environ["PM3_PROBE_TAG"]
+# The daemon the suite is testing, by the binary it runs. `argv[0]` alone is not enough: a
+# daemon renames itself to `PM3 v<version>: God Daemon (<home>)` as its first act, and until
+# it does it is an ordinary `<path>/pm3 daemon` — so a check that reads only the title reports
+# its children as "apps that outlived their daemon" for as long as the rename has not happened
+# (measured: seventeen of them, parent named and alive).
+pm3_exe = os.path.realpath(os.environ.get("PM3", ""))
 daemons, probes = [], []
 for p in os.listdir("/proc"):
     if not p.isdigit():
@@ -103,9 +121,10 @@ for p in os.listdir("/proc"):
     pid = int(p)
     a = argv(pid)
     # `PM3 v0.3.1: God Daemon (<home>)` is one argv[0], not a name plus an argument.
-    if a and a[0].startswith("PM3 v") and "God Daemon (%s)" % home in a[0]:
+    renamed = a and a[0].startswith("PM3 v") and "God Daemon (%s)" % home in a[0]
+    if renamed or (pm3_exe and exe(pid) == pm3_exe):
         daemons.append(pid)
-    elif a and a[0].startswith("probe-a") and a[0][7:].isdigit():
+    elif a and a[0].startswith("pm3probe-%s-a" % tag):
         probes.append((a[0], pid, ppid(pid)))
 
 mode = sys.argv[1]
@@ -132,16 +151,26 @@ settled() {
   return 1
 }
 
+apps_up() {
+  [ "$(psx probes)" = "20" ] && [ -z "$(psx owned)" ]
+}
+
 start_apps() {
   local k
   for k in $(seq 1 20); do
-    printf '#!/bin/bash\nexec -a "probe-a%s" sleep 300\n' "$k" >"$work/a$k.sh"
+    printf '#!/bin/bash\nexec -a "pm3probe-%s-a%s" sleep 300\n' "$probe_tag" "$k" >"$work/a$k.sh"
     chmod +x "$work/a$k.sh"
     "$PM3" start "$work/a$k.sh" --name "a$k" >/dev/null 2>&1 ||
       fail "could not start a$k"
   done
-  wait_until 10000 settled || fail "the 20 apps never came up"
-  [ "$(psx probes)" = "20" ] || fail "$(psx probes) app processes for 20 apps"
+  # Polled for the twenty, not for `settled`: `settled` is true with no app running at all
+  # (daemon up, nothing started yet), so this used to assert 20 immediately after a wait that
+  # had already been satisfied by nothing — measured, it failed as "the 20 apps never came up"
+  # on a loaded box where every app did come up.
+  # The budget bounds failure detection, not the measurement: twenty apps on a loaded box
+  # measured up to twenty-odd seconds to come up here, and a shorter wait failed as "the 20 apps
+  # never came up" while every one of them did.
+  wait_until 60000 apps_up || fail "$(psx probes) app processes for 20 apps"
 }
 
 kill_everything() {
@@ -238,7 +267,15 @@ while :; do
   sleep 0.2
 done
 [ "$attempt" -eq 0 ] || echo "  resurrect retried $attempt time(s): the daemon was shutting down and said so"
-wait_until 20000 settled || fail "resurrect after the storm did not settle"
+if ! wait_until 60000 apps_up; then
+  echo "--- not online:" >&2
+  "$PM3" list --json 2>/dev/null | python3 -c '
+import json, sys
+for a in json.load(sys.stdin):
+    if a["status"] != "online":
+        print("   ", a["name"], a["status"], "pid=%s" % a["pid"])' >&2 || true
+  fail "resurrect after the storm left $(psx probes) of 20 apps running"
+fi
 apps=$("$PM3" list --json 2>/dev/null | python3 -c 'import json,sys; print(len(json.load(sys.stdin)))')
 [ "$apps" = "20" ] || fail "resurrect brought back $apps of 20 apps after the storm"
 # Polled, not sampled once: `resurrect` returns as soon as the supervisors are launched, and

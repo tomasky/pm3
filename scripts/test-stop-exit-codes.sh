@@ -36,7 +36,7 @@ printf '#!/bin/sh\nsleep 0.3\nexit 0\n' >"$ok_app"
 printf '#!/bin/sh\nsleep 0.3\nexit 3\n' >"$bad_app"
 chmod +x "$ok_app" "$bad_app"
 
-trap 'pkill -9 -f "God Daemon ($PM3_HOME)" 2>/dev/null || true; pkill -9 -f "$ok_app" 2>/dev/null || true; pkill -9 -f "$bad_app" 2>/dev/null || true; rm -rf "$work"' EXIT
+trap 'cleanup_work "$work"' EXIT
 
 # shellcheck source=scripts/lib.sh
 . "$(dirname "$0")/lib.sh"

@@ -26,7 +26,30 @@ work=$(mktemp -d)
 export PM3_HOME="$work/home"
 app="$work/app-$$.sh"
 secret="pm3-test-secret-$$"
-trap 'pkill -f "God Daemon ($PM3_HOME)" 2>/dev/null || true; rm -rf "$work"' EXIT
+# The daemon writes `pm3.log` while it exits, so removing the home straight after a signal fails
+# with "Directory not empty" — the file is created between the scan and the unlink, and bash then
+# takes the trap's status as the suite's. Measured under a full e2e run: every assertion passed,
+# and the suite failed on that `rm`. Kill, wait for the process to be gone, then remove.
+cleanup() {
+  local d wait_left=50
+  "$PM3" kill >/dev/null 2>&1 || true
+  while [ "$wait_left" -gt 0 ]; do
+    # `-F`: the title holds parentheses, which `grep` would read as a group.
+    # shellcheck disable=SC2009  # `pgrep -f "God Daemon (…)"` is the broken form: a regex group
+    # `|| true`: with `pipefail` a pipeline whose `grep` found nothing returns 1, and a failing
+    # command substitution ends the trap with that status — which bash then takes as the
+    # suite's, so a suite that passed every assertion exited 1.
+    d=$(ps -eo pid=,args= 2>/dev/null | grep -F "God Daemon ($PM3_HOME)" |
+      grep -v grep | awk '{print $1}' || true)
+    [ -z "$d" ] && break
+    # shellcheck disable=SC2086  # one pid per word is what this loop wants
+    kill -9 $d 2>/dev/null || true
+    wait_left=$((wait_left - 1))
+    sleep 0.05
+  done
+  rm -rf "$work" 2>/dev/null || true
+}
+trap cleanup EXIT
 
 # shellcheck source=scripts/lib.sh
 . "$(dirname "$0")/lib.sh"

@@ -1206,6 +1206,14 @@ When both day-of-month and day-of-week are restricted, the schedule fires if
   `restart` landing inside it would find no process handle and a zero start time, signal
   nothing, and spawn a second supervisor. The recorded-pid fallback in `stop_managed` is
   what covers it. Measured, it does.
+- **`--json` prints JSON, and nothing else on stdout.** Measured, `pm3 config apps --json` with
+  no config file printed a prose sentence on **stdout** and exited 0 — `… --json | jq` failed to
+  parse something pm3 had called success, and a script could not tell "no config file" from
+  "a config with no apps". That case is now exit 1 with the reason on stderr and nothing on
+  stdout; the human mode keeps the sentence. Measured across the machine-output commands with a
+  fresh home, stdout stays parseable or empty: `list --json`, `doctor --json`,
+  `config apps --json`, `version`, `logrotate`, `describe`. PM2 measured the other way once —
+  `pm2 jlist` with no daemon does not parse, because its spawn banner goes to stdout.
 - **A daemon that pm3 starts on its own is announced.** `pm3 list` (or `ping`, or any
   command) with no daemon starts one, which is what PM2 does — and PM2 says so:
   `Spawning PM2 daemon with pm2_home=…`. That line goes to **stdout**, where measured it

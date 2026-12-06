@@ -53,6 +53,11 @@ fail() {
 }
 
 require_pm3
+# Absolute, because one check below runs the binary from another directory (the config
+# discovery reads the working directory). A relative `$PM3` there resolved to nothing and the
+# check passed its exit-code half for the wrong reason: "no such file", not "no config file".
+PM3=$(realpath "$PM3") || fail "cannot resolve $PM3"
+export PM3
 mkdir -p "$PM3_HOME"
 printf '#!/bin/sh\nexec sleep 300\n' >"$work/a.sh"
 chmod 0755 "$work/a.sh"
@@ -106,6 +111,27 @@ echo "$out" | grep -q 'refusing to rewrite' ||
 [ "$(cat "$PM3_HOME/config.toml")" = "$before" ] ||
   fail "the broken file was rewritten anyway: the user's settings are gone"
 echo "  pm3 set: refuses to overwrite it, and the file is byte for byte unchanged"
+
+# 2b. `--json` means JSON. Measured, `pm3 config apps --json` with no config file printed a
+# prose sentence on **stdout** and exited 0, so `pm3 config apps --json | jq` failed to parse
+# something pm3 had called success — and a script could not tell "no config file" from "a config
+# with no apps".
+"$PM3" kill >/dev/null 2>&1 || true
+sleep 0.5
+rm -f "$PM3_HOME/config.toml"
+out=$(cd "$work" && "$PM3" config apps --json 2>"$work/json.err")
+rc=$?
+[ "$rc" -ne 0 ] || fail "config apps --json with no config file exited 0"
+[ -z "$out" ] || fail "config apps --json with no config file wrote to stdout: $out"
+grep -q 'no config file' "$work/json.err" ||
+  fail "config apps --json did not say why on stderr"
+echo "$out" | grep -q 'no config file' && fail "config apps --json put the reason on stdout"
+# And a real file still prints JSON a parser accepts.
+printf '{"apps": [{"name": "x", "script": "/bin/true"}]}\n' >"$work/pm3.json"
+"$PM3" config apps --json --config "$work/pm3.json" |
+  python3 -c 'import json,sys; d=json.load(sys.stdin); assert d[0]["name"] == "x"' ||
+  fail "config apps --json for a real config is not JSON"
+echo "  config apps --json: no config is exit 1 with an empty stdout; a real one is JSON"
 
 # 3. The documented fix works: repair the file and the same commands succeed.
 printf '[logrotate]\nretain = 7\n' >"$PM3_HOME/config.toml"
