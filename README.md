@@ -1734,6 +1734,10 @@ match, and a difference found outside it is a bug.
 
 ## Limitations
 
+What pm3 cannot do at all. Where it *can* do something and chose a different answer than PM2,
+the measurement and the reason are in [Where pm3 differs from PM2 on
+purpose](#where-pm3-differs-from-pm2-on-purpose) instead.
+
 - Native (`--target native`) only: it needs POSIX process, signal and file
   APIs.
 - Linux/macOS: process memory and CPU are read from `/proc`, so resource
@@ -1746,24 +1750,14 @@ match, and a difference found outside it is a bug.
   finished, so the second wait could only time out. Now `kill_timeout = 10000`
   answers in 10131ms and `0` in 105ms, and `scripts/test-halt-budget.sh` holds both
   ends: not less than the grace period asked for, and not twice it.
-- **`pm3 kill` keeps the process list; `pm2 kill` deletes it.** The daemon writes
-  `dump.json` after every state change, so there is nothing to lose by killing it,
-  and `pm3 save` exists for a script that wants the write to have happened *now*.
-  Measured, 20 apps each with its own `env`: `pm3 kill` → dump present, `pm3
-  resurrect` → **20 records, 20 online, 20 live, every app's `env` its own**.
-  PM2 7.1.3 the same way, 3 apps: with `pm2 save` first, `pm2 kill` leaves
-  `dump.pm2` in place and `pm2 resurrect` brings back **3 / 3**; with **no**
-  `pm2 save` there is no `dump.pm2` at all, and `pm2 resurrect` leaves **0
-  records** — measured. So the difference is not what `kill` does but when the
-  list is written: PM2 only on `pm2 save`, pm3 on every state change, which is why
-  `pm3 kill && pm3 resurrect` restores what ran without anyone saving first, and
-  why `pm3 kill` is not a way to clear the list (`pm3 delete all` is).
+- **There is nothing to save: the list is written on every state change.** `pm3 save`
+  exists for a script that wants the write to have happened *now*, not because the list
+  would otherwise be lost. Measured, 20 apps each with its own `env`: `pm3 kill` → dump
+  present, `pm3 resurrect` → **20 records, 20 online, 20 live, every app's `env` its own**.
+  PM2 writes the list only on `pm2 save`, so `pm3 kill` is not a way to clear it either
+  (`pm3 delete all` is); the measurement behind both, and the reason for the difference,
+  are in [Where pm3 differs from PM2 on purpose](#where-pm3-differs-from-pm2-on-purpose).
   `scripts/test-many-apps.sh` pins the pm3 side.
-
-  An earlier version of this paragraph said `pm2 kill` *deletes* `dump.pm2`. That
-  was wrong: it was read off a run that had never saved, where the file was absent
-  before the kill too. The measurement above, with a save, is the one that answers
-  the question.
 - `compression_level` is refused rather than stored. The encoder in `moonbitlang/async/gzip`
   is a pure-MoonBit deflate with fixed parameters — there is no level to choose — and
   `pm2-logrotate` measured the same way has no such option either, always compressing at
