@@ -474,8 +474,9 @@ open:
 │ state dir    │ fail  │ 00777, so another local user could replace daemon.token; `pm3 doctor --fix` sets 0700 │
 ```
 
-The daemon checks both when it starts and refuses an insecure home (see
-[Who may drive the daemon](#who-may-drive-the-daemon)), but a daemon that is already running
+The daemon checks both when it starts — refusing a token that is not `0600` and this user's, and
+warning about a home it cannot tighten (see
+[What pm3 refuses to trust](#what-pm3-refuses-to-trust)) — but a daemon that is already running
 does not look again — measured, `chmod 0777` on the home and `chmod 0644` on the token left
 `doctor` answering `ok` twice and exiting 0. `pm3 doctor --fix` now `chmod`s them back
 (`0700`, `0600`) *before* it asks, so the table it prints is the repaired state and the exit
@@ -1640,6 +1641,24 @@ the errored app gives `online restarts=1 unstable=0` — a fresh budget, not one
 already spent — and six seconds later it has spent that one too
 (`errored restarts=3 unstable=2`). A limit that only `pm3 delete` could clear would
 turn an automatic restart cap into manual data loss.
+
+## What pm3 refuses to trust
+
+Everything the security rounds measure comes down to one rule: **a credential and executable
+content are refused when they are not ours; a path is reported when it is not safe.** The
+directory is neither, which is why it is a warning and two files inside it are not.
+
+| what | rule | when | outcome |
+| --- | --- | --- | --- |
+| `daemon.token` (the credential) | `0600` **and** owned by this daemon's user | every start, on the file it finds | refused — `the token file is 0644, not 0600, so another local user may know it`, or `exists but cannot be read …, so it is not this daemon's`; the daemon does not serve |
+| `dump.json` (executable content: every record names a script) | owned by this daemon's user | every load | ignored, with both uids named, and the daemon starts with an empty list; a `0644` file this user wrote is only noted, because it is lax and not forged |
+| a managed log path | not a symlink | first open and every reopen after rotation | the link is removed and the removal is named — `open(2)` follows links, and a planted one sends the app's output somewhere else |
+| `--out-file` / `--err-file` (a path the user chose) | the path is the user's | at `start` | a link **this** user made is kept and following it is noted; a link or a file owned by **another** account is removed or reported; a `0644` file this user owns is reported |
+| the state directory | not writable by other accounts | at start, and in `doctor` | a `warning:` line and a `doctor` failure — not a refusal, because a shared volume is a normal deployment and this is not the boundary |
+
+Nothing here is refused for the directory's mode alone. The two refusals exist because their
+contents are judged; the last row exists so an operator can see the state without it costing a
+running service.
 
 ## Limitations
 

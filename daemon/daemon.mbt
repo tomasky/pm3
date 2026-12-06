@@ -775,20 +775,23 @@ fn octal(mode : Int32) -> String {
 }
 
 ///|
-/// The state directory has to be one no other local user can write to, because writing it
-/// is the authority to replace `daemon.token` — which is the authority to drive this daemon.
+/// The state directory no other local user can write to, because writing it is the authority to
+/// replace the two files in it that matter — and *those* are where the refusals are.
 ///
 /// Measured, `/tmp` style home (`0777`, owned by root) with pm3 run as `nobody`: the
-/// `chmod 0700` failed with `EPERM` and the failure was swallowed by `catch { _ => () }`, so
-/// the daemon served from a world-writable directory. A second user (`daemon`) then unlinked
-/// `daemon.token`, wrote its own `0644` one, waited for the next daemon start — and the next
-/// daemon **adopted** it: `{"ok":true,"msg":"started evil (pm_id 1)"}`, a script running as
-/// `nobody` with another user's bytes. Group- or world-writable is therefore a refusal, not a
-/// warning: nothing downstream can make the token trustworthy again.
+/// `chmod 0700` failed with `EPERM` and the failure was swallowed by `catch { _ => () }`, so the
+/// daemon served from a world-writable directory. A second user (`daemon`) then unlinked
+/// `daemon.token`, wrote its own `0644` one, waited for the next start — and the next daemon
+/// **adopted** it: `{"ok":true,"msg":"started evil (pm_id 1)"}`, a script running as `nobody`
+/// with another user's bytes. A planted `dump.json` was the second way in: the process list is
+/// executable content, and one copied in from another home started that user's script.
 ///
-/// Readable-but-not-writable is not refused: the token file itself is `0600`, so a directory
-/// that others can list does not leak it, and refusing there would break a home under `/srv`
-/// with the usual `0755`.
+/// Refusing the directory was the first answer to this and it was too broad — a container volume
+/// owned by another uid is a normal way to lose a service, and the directory is not what was
+/// trusted. So this is a `warning:` line plus a `pm3 doctor` failure, while the token
+/// (`token_refusal`) and the dump (`DaemonState::load`) are refused on their own terms, where
+/// the content can actually be judged. Readable-but-not-writable is not mentioned at all: the
+/// token file is `0600`, so a directory others can list does not leak it.
 
 ///|
 /// Whether other local users can write `mode` — the test that separates a directory someone can
