@@ -610,16 +610,19 @@ pub async fn call(request : @pm3.Request) -> @pm3.Response {
           Reach::Answered(response) => return response
           // The daemon exited while we waited: its port file is gone, which is the
           // one state where spawning is the right move.
-          Reach::Absent => {
-            start_daemon()
-            return match try_call(request, timeout_ms=budget) {
-              Reach::Answered(response) => response
-              _ =>
-                @pm3.Response::failure(
-                  "cannot reach the pm3 daemon; read \{@pm3.pm3_daemon_log_path()}",
-                )
+          Reach::Absent =>
+            if request.cmd == @pm3.cmd_kill {
+              return @pm3.Response::success("pm3 daemon shutting down")
+            } else {
+              start_daemon()
+              return match try_call(request, timeout_ms=budget) {
+                Reach::Answered(response) => response
+                _ =>
+                  @pm3.Response::failure(
+                    "cannot reach the pm3 daemon; read \{@pm3.pm3_daemon_log_path()}",
+                  )
+              }
             }
-          }
           Reach::Silent => {
             let now = @fs.file_size(log) catch { _ => mark }
             if now == mark {
@@ -645,17 +648,25 @@ pub async fn call(request : @pm3.Request) -> @pm3.Response {
       no_answer(port)
     }
     // Nothing is listening: no port file, or the connect was refused. This is the
-    // one case where spawning is the answer.
-    Reach::Absent => {
-      start_daemon()
-      match try_call(request, timeout_ms=budget) {
-        Reach::Answered(response) => response
-        Reach::Silent => no_answer(port)
-        Reach::Absent =>
-          @pm3.Response::failure(
-            "cannot reach the pm3 daemon; read \{@pm3.pm3_daemon_log_path()}",
-          )
+    // one case where spawning is the answer — except for `kill`, whose goal is already
+    // true. Measured, a second `pm3 kill` right after the first booted a daemon just to
+    // kill it (the log showed a second `New PM3 Daemon started`), so a script doing
+    // `pm3 kill && pm3 start` created the daemon its own `start` was about to create, a
+    // moment early and with nothing to supervise. `pm2 kill` measured three times in a row
+    // never spawns.
+    Reach::Absent =>
+      if request.cmd == @pm3.cmd_kill {
+        @pm3.Response::success("pm3 daemon shutting down")
+      } else {
+        start_daemon()
+        match try_call(request, timeout_ms=budget) {
+          Reach::Answered(response) => response
+          Reach::Silent => no_answer(port)
+          Reach::Absent =>
+            @pm3.Response::failure(
+              "cannot reach the pm3 daemon; read \{@pm3.pm3_daemon_log_path()}",
+            )
+        }
       }
-    }
   }
 }

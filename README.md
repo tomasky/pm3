@@ -452,7 +452,7 @@ in the list, the way `pm2 start all` does.
 | `pm3 resurrect` | Start the processes that were desired online |
 | `pm3 update` | Restart the daemon with this build, then resurrect what was online |
 | `pm3 doctor [--fix] [--json]` | Report daemons that belong to this home but are not the one `daemon.pid` names |
-| `pm3 kill` | Stop the daemon (and its processes) |
+| `pm3 kill` | Stop the daemon (and its processes). Idempotent: with no daemon it exits 0 without starting one, and a kill that lands while the previous one is still tearing down also exits 0 (both measured against `pm2 kill`, which exits 0 every time) |
 | `pm3 version` | Print the version |
 
 ### What `pm3 doctor` reports
@@ -1205,6 +1205,15 @@ When both day-of-month and day-of-week are restricted, the schedule fires if
   `restart` landing inside it would find no process handle and a zero start time, signal
   nothing, and spawn a second supervisor. The recorded-pid fallback in `stop_managed` is
   what covers it. Measured, it does.
+- **`kill` is idempotent, and it does not start what it is about to kill.** Measured,
+  `pm3 kill` twice in a row exited 0 then **1**: the second landed while the first was still
+  tearing down and read `refused: the daemon is shutting down; nothing was done`, which
+  `pm3 kill && pm3 start` takes as a failure. A second measurement found a worse shape: after
+  the daemon was gone, `pm3 kill` **booted a daemon just to kill it** (the log gained a second
+  `New PM3 Daemon started`), so a `kill && start` script created the daemon its own `start`
+  was about to create. Both are gone: a shutting-down daemon answers `kill` with success
+  (its goal is already true), and the client never spawns for `kill`. `pm2 kill` measured
+  three times in a row exits 0 every time and never spawns.
 - **An interrupted restart leaves the app desired.** `pm3 restart` is a stop and a start, and
   its stop half used to write `desired_state = stopped` like `pm3 stop` does. Measured under the
   kill/restart storm, a `kill` that landed after the batch stop and before the matching starts

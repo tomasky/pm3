@@ -166,6 +166,27 @@ ms=$(( $(now_ms) - start ))
 [ -f "$PM3_HOME/daemon.pid" ] && fail "kill alone left daemon.pid behind"
 echo "  kill alone, 20 apps: gone in ${ms}ms, pid file removed"
 
+# 1b. `kill` is idempotent: its goal is "no daemon", so a second one that finds the first
+# still tearing down has already achieved it. Measured before this, that second kill exited
+# 1 with `refused: the daemon is shutting down; nothing was done`, which a script wrapping it
+# (`pm3 kill && pm3 start`) reads as failure. `pm2 kill` measured three times in a row exits
+# 0 every time.
+out=$("$PM3" kill 2>&1)
+rc=$?
+[ "$rc" -eq 0 ] || fail "a second kill exited $rc: $(echo "$out" | head -1)"
+out=$("$PM3" kill 2>&1)
+rc=$?
+[ "$rc" -eq 0 ] || fail "a kill with no daemon exited $rc: $(echo "$out" | head -1)"
+# And the end state is no daemon — a kill with nothing to kill must not leave one behind.
+wait_until 6000 no_daemon_and_no_apps || fail "kill with no daemon left $(psx daemons) daemon(s)"
+# The daemon log gets a banner line per boot. Two kills after a kill must not print another
+# one: `/proc` can only say what exists now, so the boot count is what says a kill with no
+# daemon did not start a daemon just to kill it.
+starts=$(grep -c 'New PM3 Daemon started' "$PM3_HOME/pm3.log" 2>/dev/null || true)
+[ "${starts:-0}" -eq 1 ] ||
+  fail "the daemon was started ${starts:-0} times; a kill with no daemon started one"
+echo "  kill again / kill with no daemon: exit 0 each, and the daemon booted once"
+
 # 2. `kill` landing in the middle of `restart all`.
 for trial in $(seq 1 4); do
   start_apps

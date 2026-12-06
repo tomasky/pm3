@@ -1179,6 +1179,14 @@ async fn handle_connection(
         refusal(
           "the request carried no matching token; read \{@pm3.pm3_token_path()} or restart the daemon",
         )
+      } else if !state.running && request.cmd == "kill" {
+        // `kill` is the one command a shutting-down daemon can still answer truthfully: its
+        // goal is "no daemon", and that is already the case. Measured, `pm3 kill` twice in a
+        // row exited 0 then 1 — the second landed while the first was still tearing down and
+        // read `refused: the daemon is shutting down; nothing was done`, which a script
+        // wrapping it (`pm3 kill && pm3 start`) takes as failure. `pm2 kill` measured three
+        // times in a row exits 0 every time.
+        @pm3.Response::success("pm3 daemon shutting down")
       } else if !state.running {
         // `kill` flips `running` and the accept loop tears down within 200ms, but a client
         // that connected in that window is still served. Measured under the kill/restart
