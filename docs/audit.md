@@ -519,3 +519,230 @@ points at: save the list, kill the daemon, launch this build, resurrect.
 - Records written by an older pm3 (including a dump from before a field
 existed) are read with the missing values filled in, so upgrading never
 empties the process list over one missing key.
+
+## What a writable state directory buys an attacker
+
+Measured with `PM3_HOME` at `0777` owned by root while pm3 ran as `nobody`, and a second
+unprivileged account doing the writing. What the directory mode buys is not the directory —
+it is the two files inside it, both of them content.
+
+What a state directory other users can write actually buys them was measured, and it is not
+the directory — it is the two files in it, both of them content:
+
+```
+PM3_HOME 0777, owned by root, pm3 run as `nobody`
+  the chmod 0700 fails with EPERM and was swallowed by `catch { _ => () }`
+user `daemon` rm's daemon.token (0777, no sticky bit) and writes its own, 0644
+  the daemon is restarted → it ADOPTED that token ("long enough to be one of ours")
+  → user `daemon` starts a process: {"ok":true,"msg":"started evil (pm_id 1)"}, running as `nobody`
+user `daemon` builds a genuine dump in its own home and copies it over the victim's after
+the victim's daemon died hard
+  → the next daemon started the attacker's script, with the victim's privileges
+```
+
+Measured after: a `0777` home serves and the app runs; a planted `0600` token owned by another
+user starts no daemon; a planted dump starts nothing (`resurrected 0 process(es)`); a `0700` home
+owned by the daemon's user is quiet and `doctor` is clean. `scripts/test-state-dir-security.sh`
+holds those four, and needs root and the `nobody` user — it says SKIP out loud otherwise.
+Against the pre-fix build it fails at the control, because that build served from a `0777` home
+without saying anything.
+
+## A managed log path is opened by path after every rotation
+
+Measured with a state directory another user could traverse and a `logs/` they could write —
+the shape a shared volume produces, or a `chmod 777` by hand — and a link planted on an app's
+log path.
+
+A managed log is opened by path again after every rotation, and `open(2)` follows a symlink.
+Measured, with a state directory another user could traverse and a `logs/` they could write — the
+shape a shared volume produces, or a `chmod 777` by hand:
+
+```
+user `daemon` plants  logs/a-out.log -> <a file of someone else's>
+the app writes its banner                  the target file grows: 16 bytes became 38, owned by
+                                           root, while the daemon ran as `nobody`
+```
+
+## A log path the user chose
+
+Measured with `--out-file` in a world-writable directory: a file or link another account made,
+and the same link made by the daemon's own user, which is a decision and not an attack.
+
+A log path the user chose (`--out-file`, `--err-file`) is not one pm3 can promise anything
+about, and it says so when the promise would not hold. Measured, a file another user had already
+created `0666` in a world-writable directory was appended to **unchanged**, so the app's
+`SECRET_TOKEN=…` banner landed in a file every local user could read — and `pm3 start` said
+nothing but `started b (pm_id 1)`. The daemon log now records it, and the `pm3 start` answer
+stays as quiet as PM2's:
+
+```
+PM3 log: App [b] warning: /tmp/…/app.log is owned by uid 1, not by this daemon's user, so
+         another account controls this app's output
+PM3 log: App [c] warning: /tmp/…/mine.log is 00644, so this app's output is readable by other
+         local users; chmod 600 it
+```
+
+The answer is where this started, and it was the wrong place: it turns into a nag for someone who
+set a log path `0644` on purpose, for a finding that does not break the start.
+
+```
+PM3 log: removed a symlink at …/app.log owned by uid 1, not by this daemon's user: a log opened
+         by path would follow it into a file another account chose
+```
+
+The owner is read with `lstat`, not `stat`: the first version of this asked `file_uid`, which
+follows the link and answers the *target's* owner — so a link planted by another user looked like
+the daemon's own whenever the target belonged to it, and the attack went through with a warning
+saying it would.
+
+## The connection cap and the silent daemon
+
+The numbers behind the cap and the three client cases. Both were measured against a socket
+that accepts and never answers, without the kernel being involved at all.
+
+    list exit=1 :  >>>> In-memory pm3 is out-of-date, do:
+    kill exit=0 : refused: the daemon is serving 128 connections already
+
+`kill` reported success for having done nothing, `list` blamed the build, and the
+daemon went on supervising apps nobody could reach with `SIGKILL` as the only way
+back in. With the deadline, control returned after 4s while the flood was still
+holding all 128. A refusal now says `refused: …`, exits non-zero, and is never
+read as version skew — the client checks the prefix rather than treating every
+failure as "old daemon".
+
+Measured before that third row existed, against a socket that accepts and never
+answers — a wedged daemon, without the kernel being involved at all:
+
+    exit=0 after 42s: no processes managed by pm3
+
+    and a second daemon spawned anyway
+
+A supervisor announcing an empty process list about a home it never read, while
+every app in it was still running. The second daemon could not reach the first
+either, so it became the orphan `pm3 doctor --fix` exists to clean up — the same
+orphan the start-window fix above stopped making, made again by the client's
+read-only path.
+
+Now:
+
+    exit=1 after 11s: pm3: the daemon answering on port 45827 accepted the
+    connection and never answered; not starting a second one — run `pm3 doctor`,
+    or read …/pm3.log for a wedged daemon
+
+Eleven seconds, not ten, because the version probe is a diagnostic and gets one
+second (`try_call(request, timeout_ms=1000)`) while a real command keeps its ten.
+The bound lives *inside* `try_call`, not around it: a `with_timeout_opt` in the
+caller cancels the call, and a cancelled call cannot return `Silent` — it returns
+nothing, which the caller then reads as "no daemon" and answers by spawning one.
+That nesting is what made the first attempt at this fix still spawn a daemon and
+still say `no processes managed`, 44s in.
+
+`scripts/test-silent-daemon.sh` points `daemon.port` at a Python listener that
+accepts and never writes, and asserts the exit status, the message (it names the
+port and is not the build-skew warning), that no daemon was spawned, that the
+report arrives in well under 30s, and that a real daemon still works afterwards —
+silence is not damage.
+
+## Log rotation, memory and the restart budget, measured
+
+A disk that fills and recovers, memory samples the dump does not carry, the restart budget a
+memory restart spends, the `stop_exit_codes` status, and a cron trigger waited out rather than
+read back from the policy.
+
+A full log disk is survivable, and measured to be: the daemon reports
+`log write failed for …: No space left on device` once every five seconds, keeps
+supervising, and when the space returns says
+`log writes to … work again (2577888 bytes were dropped while the file would not take them)`.
+The count matters as much as the recovery: a gap in a log that is counted is a
+different thing from a gap that is silent.
+`scripts/test-disk-full.sh` fills a tmpfs and frees it under the writer — under
+the writer, because the first version of that measurement used an app that wrote a
+fixed number of lines and then slept, and "no recovery line" was the test not
+writing anything to recover, not the daemon.
+
+A sample is not state, so it is not saved: `dump.json` carries `"memory":"0"` for
+an app holding 8.1mb, because a sample only reaches the file when something else
+saves the dump. The live number is the daemon's answer —
+`pm3 list --json` says `8466432` where the kernel says `VmRSS=8268kB`, and that is
+the one `max_memory_restart` compares against. Reading the dump to judge memory is
+reading a file nobody promised; the first version of `test-memory-restart.sh` did
+exactly that and reported the supervisor as blind.
+
+A restart the operator cannot explain is indistinguishable from a crash, so the
+memory limit names itself:
+
+    App [f1:0] memory 73.3mb over max_memory_restart 20.0mb, restarting
+
+Measured without that line, an app over a 20M limit restarted six times in twelve
+seconds and the log said only `Stopping app:f1 id:0` and
+`App [f1:0] exited with code [0] via signal [SIGINT]` — a clean exit, twice over,
+as if the app had chosen to stop. The next place anyone looks after that is the
+app's own log, where there is nothing, because the limit is the supervisor's.
+
+`scripts/test-memory-restart.sh` measures both halves, because only one of them can
+fail in an obvious way: an app over its 20M limit has to restart *and* the log has
+to name the number, and an app holding the same ~90MB under a 900M limit has to be
+left alone with a real sample (measured `94072832b`). A test that only watched the
+first would pass against a supervisor that restarts everything that has a limit.
+
+A memory restart also pays for itself. `max_restarts` is a budget for restarts, and
+what spends it is a run that ended — in PM2 the increment lives in `HandleExit`, so
+the reload behind `max_memory_restart` has no separate door out of it. Measured,
+`min_uptime = 10000`, `max_restarts = 2` and a limit the app always crosses:
+
+    status=online restarts=8 unstable=0
+
+Eight restarts and the budget untouched: `restart_managed` added to `restarts` itself
+instead of going through `record_restart`, so the number a user watches went up while
+the number that decides anything stayed at zero, and `max_restarts` was not a limit
+at all for this path. Now the same app reaches `errored restarts=2 unstable=2` — it
+stops exactly at the number written — while an app whose runs outlast `min_uptime`
+still restarts freely (`online restarts=4 unstable=0`), which is PM2's rule and the
+reason `min_uptime` exists.
+
+A `stop_exit_codes` entry is an intentional exit, and PM2 reports it that way:
+`HandleExit` folds a listed code into `stopping` alongside "the user asked" and
+`autorestart = false`, then sets `STOPPED_STATUS` (`lib/God.js:447`). Measured, an app
+that exited with its own listed code:
+
+    exit 0 listed:   restarts=0 unstable=0 status=errored
+
+— not restarted, so the list was read, and announced as a crash anyway. `errored` is
+what alerts are built on, so a poller that finishes its work would page someone every
+time it did exactly what it had been told. Now:
+
+    exit 0 listed:   restarts=0 unstable=0 status=stopped
+    exit 3 unlisted: restarts=5 unstable=5 status=errored
+    exit 0, no list: restarts=5
+
+The cron trigger is measured by waiting out a boundary, not by reading the policy
+back: a scheduler that never fires looks exactly like one with nothing due. Measured
+with `rotate_interval = "0 * * * * *"` and `max_size` far above anything the app
+writes, so a rotation in the window can only be the schedule:
+
+    rotated: r1-out__2026-12-03_23-24-00.log (28501 bytes)
+
+and the live log resumes afterwards, because a rotation that stops the pump is worse
+than none. The first version of that suite used `"0 * * * *"` and reported the
+scheduler as silent — it was measuring an *hourly* clock: five fields are the usual
+cron, six add seconds, and from 00:00:30 the next five-field fire is 3570s away
+against 30s for the six-field form. A factor of sixty in how often logs are rotated,
+from one character, so `pm3_test.mbt` now pins both forms against that same clock.
+
+`scripts/test-stop-exit-codes.sh` measures all three, because each is the others'
+false pass: only watching "listed is not restarted" passes against a supervisor that
+restarts nothing; only watching "unlisted is restarted" passes against one that
+ignores the list; and dropping the third lets zero be read as a listed code by
+accident, which is the one an absent list would hit.
+
+`scripts/test-memory-budget.sh` measures both halves, because each is the other's
+false pass: a test that only watches the budget being spent passes against a
+supervisor that stops *all* memory restarts, and one that only watches the app keep
+going passes against a budget nothing reads. The two apps are the same size and
+differ only in `min_uptime`.
+
+The budget is not a trap either, and that is the same measurement. `pm3 restart` on
+the errored app gives `online restarts=1 unstable=0` — a fresh budget, not one
+already spent — and six seconds later it has spent that one too
+(`errored restarts=3 unstable=2`). A limit that only `pm3 delete` could clear would
+turn an automatic restart cap into manual data loss.

@@ -992,45 +992,24 @@ documented in [`npmjs/README.md`](npmjs/README.md).
 
 ## Who may drive the daemon
 
-The daemon listens on `127.0.0.1`, which any local process can reach, and it
-spawns its apps with its own privileges — usually root. The credential is
-therefore the state directory, not the port:
+The daemon listens on `127.0.0.1`, which any local process can reach, and it spawns its apps
+with its own privileges — usually root. The credential is therefore the state directory, not
+the port: the daemon writes `daemon.token` (32 bytes, hex) `0600`, adopting the one already
+there, because the token belongs to the directory and not to one daemon process; the state
+directory is set to `0700` at startup, so other users cannot read the port file in the first
+place; and every request carries the token, which the daemon compares whole before it looks at
+the command.
 
-- the daemon writes `daemon.token` (32 bytes, hex) `0600`, adopting the one
-  already there, because the token belongs to the directory and not to one
-  daemon process;
-- the state directory is set to `0700` at startup, so other users cannot read
-  the port file in the first place;
-- every request carries the token, and the daemon compares it whole, before it
-  looks at the command.
+Before this, pm3 only relied on `daemon.port` being unreadable. It is not, whenever `PM3_HOME`
+is world-readable or shared — `/tmp`, a service home, a group-writable directory — and a
+measured unprivileged user (`nobody`) drove a root daemon and had it start a root process. Two
+things are left open on purpose: a user who can write the state directory can also replace the
+token (that is the same authority), and a client pointed at a hostile port file sends its token
+to whoever is listening — which needs write access to the state directory too.
 
-Before this, `pm3` only relied on `daemon.port` being unreadable. It is not,
-whenever `PM3_HOME` is world-readable or shared — `/tmp`, a service home, a
-group-writable directory — and a measured unprivileged user (`nobody`) drove a
-root daemon and had it start a root process. Two things are left open on
-purpose: a user who can write the state directory can also replace the token
-(that is the same authority), and a client that is pointed at a hostile port
-file sends its token to whoever is listening — which needs write access to the
-state directory too.
-
-What a state directory other users can write actually buys them was measured, and it is not
-the directory — it is the two files in it, both of them content:
-
-```
-PM3_HOME 0777, owned by root, pm3 run as `nobody`
-  the chmod 0700 fails with EPERM and was swallowed by `catch { _ => () }`
-user `daemon` rm's daemon.token (0777, no sticky bit) and writes its own, 0644
-  the daemon is restarted → it ADOPTED that token ("long enough to be one of ours")
-  → user `daemon` starts a process: {"ok":true,"msg":"started evil (pm_id 1)"}, running as `nobody`
-user `daemon` builds a genuine dump in its own home and copies it over the victim's after
-the victim's daemon died hard
-  → the next daemon started the attacker's script, with the victim's privileges
-```
-
-The first attempt at this refused to serve from such a directory, and that was too broad: a
-container volume owned by another uid is a normal way to lose a service, and refusing the
-directory is not what closes either hole. So the daemon **serves** from it, with a warning in
-its log, and refuses the two files on their own terms:
+**The directory is not refused; the two files in it are.** A container volume owned by another
+uid is a normal way to lose a service, so a directory other users can write gets a `warning:`
+line and a failing `pm3 doctor` row, and what is *inside* it is judged:
 
 | checked | refused when | what the log says |
 | --- | --- | --- |
@@ -1038,116 +1017,34 @@ its log, and refuses the two files on their own terms:
 | `dump.json`, when loaded | owned by another uid (the mode only warns: a private file this user wrote `0644` is lax, not forged) | `ignoring …/dump.json: it is owned by uid 1, not by this daemon's user (uid 65534), so another account wrote it; starting with an empty process list` |
 | the directory itself | never — it is a `warning:` line and a `pm3 doctor` failure | `warning: the state directory … is 0777 and cannot be tightened to 0700 …` |
 
-Measured after: a `0777` home serves and the app runs; a planted `0600` token owned by another
-user starts no daemon; a planted dump starts nothing (`resurrected 0 process(es)`); a `0700` home
-owned by the daemon's user is quiet and `doctor` is clean. `scripts/test-state-dir-security.sh`
-holds those four, and needs root and the `nobody` user — it says SKIP out loud otherwise.
-Against the pre-fix build it fails at the control, because that build served from a `0777` home
-without saying anything.
+The escalation a writable directory actually buys, measured step by step with a second account
+— a replaced token, then a planted dump started under the victim's privileges — is
+[`what a writable state directory buys an attacker`](docs/audit.md#what-a-writable-state-directory-buys-an-attacker).
 
-A managed log is opened by path again after every rotation, and `open(2)` follows a symlink.
-Measured, with a state directory another user could traverse and a `logs/` they could write — the
-shape a shared volume produces, or a `chmod 777` by hand:
+**The token belongs to the directory, not to a daemon.** `pm3 kill` leaves `daemon.token` byte
+for byte and the next daemon adopts it, which is what lets `pm3 doctor --fix` restart a daemon
+without locking every client out. The consequence: **`pm3 kill` does not invalidate a leaked
+token, and neither does a reboot**; `pm3 update` is the command that does, deleting the file
+between the old daemon's exit and the new one's start.
 
-```
-user `daemon` plants  logs/a-out.log -> <a file of someone else's>
-the app writes its banner                  the target file grows: 16 bytes became 38, owned by
-                                           root, while the daemon ran as `nobody`
-```
+`dump.json` is `0600` for the same reason it is judged: it carries each app's `env` verbatim,
+so it is also a file of the database passwords those apps were started with.
 
-That is a write into a file of the attacker's choosing, with the daemon's privileges. A managed
-log path that is a symlink is now **removed** before it is opened, and the removal is named on the
-daemon log — a redirect is exactly the kind of quiet failure this is about. A `--out-file` the
-user pointed at a link on purpose is a decision and not an attack, so that one is kept and gets a
-`warning: … is a symlink` line instead. Measured after: the planted link is gone, the victim's
-file is untouched, and the app's output reaches its own log.
+**A managed log that is a symlink is removed before it is opened**, and the removal is named on
+the daemon log: `open(2)` follows links, so a planted one writes the app's output into a file
+of another account's choosing. A `--out-file` pointed at a link on purpose is the user's
+decision — kept, with the fact recorded — and a link owned by **another account** is removed;
+the owner is read with `lstat`, because `stat` answers the target's owner and a link planted by
+someone else then looks like the daemon's own. Measured in
+[`a log path the user chose`](docs/audit.md#a-log-path-the-user-chose) and
+[`a managed log path is opened by path after every rotation`](docs/audit.md#a-managed-log-path-is-opened-by-path-after-every-rotation).
 
-The token outlives the daemon, and that is on purpose. Measured: `pm3 kill` leaves
-`daemon.token` byte for byte, the next daemon adopts it rather than minting a new one, and a
-request carrying the token from **before** the kill is accepted — `scripts/token_probe.py`
-exits 1 on that pair where it expects 0. Adoption is what lets `pm3 doctor --fix` kill a
-daemon without locking every client out, so the token belonging to the directory is
-load-bearing. The invalidation is a step of its own, and it is `pm3 update`: it deletes the
-file between the old daemon's exit and the new one's start, so the old token is refused
-afterwards (measured: `token_probe.py` exits 0 on the pair, old refused and new accepted).
-The consequence has to be said plainly: **`pm3 kill` does not invalidate a leaked token**,
-and neither does a reboot. If `daemon.token` was in a backup, `pm3 update` is the command
-that makes the copy worthless, not `pm3 kill`.
+A request line is capped at 8 MiB and a daemon serves at most 128 connections, counted where the
+connection is accepted rather than where its handler starts. A connection that has not named its
+request in five seconds gives its slot back — a deadline on the *read*, not an idle timeout, so
+a client dripping a byte every four seconds is cut at 5002ms like any other and told why.
 
-A log path the user chose (`--out-file`, `--err-file`) is not one pm3 can promise anything
-about, and it says so when the promise would not hold. Measured, a file another user had already
-created `0666` in a world-writable directory was appended to **unchanged**, so the app's
-`SECRET_TOKEN=…` banner landed in a file every local user could read — and `pm3 start` said
-nothing but `started b (pm_id 1)`. The daemon log now records it, and the `pm3 start` answer
-stays as quiet as PM2's:
-
-```
-PM3 log: App [b] warning: /tmp/…/app.log is owned by uid 1, not by this daemon's user, so
-         another account controls this app's output
-PM3 log: App [c] warning: /tmp/…/mine.log is 00644, so this app's output is readable by other
-         local users; chmod 600 it
-```
-
-The answer is where this started, and it was the wrong place: it turns into a nag for someone who
-set a log path `0644` on purpose, for a finding that does not break the start.
-
-A symlink on that path is split by who made it. Measured, with `--out-file` in a world-writable
-directory and a link planted by a second user, the app's output was appended into a root-owned
-file of the attacker's choosing while the answer only said the link would be followed
-(`TARGET-ORIGINAL` grew a line). A link **this user** made is their decision — `--out-file
-/var/log/current` is a real setup — so it is kept and following it is announced; a link owned by
-**another account** is removed before the log is opened, and the daemon log says so:
-
-```
-PM3 log: removed a symlink at …/app.log owned by uid 1, not by this daemon's user: a log opened
-         by path would follow it into a file another account chose
-```
-
-The owner is read with `lstat`, not `stat`: the first version of this asked `file_uid`, which
-follows the link and answers the *target's* owner — so a link planted by another user looked like
-the daemon's own whenever the target belonged to it, and the attack went through with a warning
-saying it would.
-
-A fresh path is created `0600` and gets no warning, and so is a `0600` file this user owns — an
-answer that warned about every `--out-file` would be noise. The path stays the user's decision;
-pm3 reports the cost rather than taking the path over.
-`scripts/test-out-file-warnings.sh` holds all four cases (fresh, own `0644`, own `0600`, another
-uid's file) and the last one needs root and a second user. Against the pre-fix build it fails
-with `a 0644 --out-file was not warned about: started b (pm_id 1)`.
-
-`dump.json` is written `0600` for the same reason: it carries each app's `env`
-verbatim, so the file the daemon uses to remember its process list is also a
-file of the database passwords those apps were started with. It was `0644`
-before. Inside a `0700` directory that changes nothing — it is the copy that
-leaves the directory (`tar`, a backup, an image layer) whose mode survives that
-has to be right.
-
-A request line is capped at 8 MiB and a daemon serves at most 128 connections
-at once, counted where the connection is accepted rather than where its handler
-starts. Without the caps, a local process that opened sockets and never sent a
-newline grew the daemon's buffer until the OOM killer took it — and with it
-every supervised app.
-
-A connection that has not named its request in five seconds gives its slot back.
-The deadline is not about slow machines — the client writes its request
-immediately after `connect` — it is what keeps the cap from being a lockout. It is
-a deadline on the *read*, not an idle timeout: a client that drips a byte every
-four seconds and never a newline is cut at 5002ms like any other, measured, and
-told why.
-Measured before it: 128 connections that sent nothing held every slot, and then
-
-    list exit=1 :  >>>> In-memory pm3 is out-of-date, do:
-    kill exit=0 : refused: the daemon is serving 128 connections already
-
-`kill` reported success for having done nothing, `list` blamed the build, and the
-daemon went on supervising apps nobody could reach with `SIGKILL` as the only way
-back in. With the deadline, control returned after 4s while the flood was still
-holding all 128. A refusal now says `refused: …`, exits non-zero, and is never
-read as version skew — the client checks the prefix rather than treating every
-failure as "old daemon".
-
-A daemon that is *up and will not answer* is a third thing, and the client used to
-confuse it with the first. Three cases, and only the first means "spawn one":
+The client tells three states apart, and only the first means "spawn one":
 
 | what the client sees | what it does |
 | --- | --- |
@@ -1155,143 +1052,9 @@ confuse it with the first. Three cases, and only the first means "spawn one":
 | connected, answered | use it |
 | connected, said nothing | something is there: say so, on stderr, exit non-zero |
 
-Measured before that third row existed, against a socket that accepts and never
-answers — a wedged daemon, without the kernel being involved at all:
-
-    exit=0 after 42s: no processes managed by pm3
-
-    and a second daemon spawned anyway
-
-A supervisor announcing an empty process list about a home it never read, while
-every app in it was still running. The second daemon could not reach the first
-either, so it became the orphan `pm3 doctor --fix` exists to clean up — the same
-orphan the start-window fix above stopped making, made again by the client's
-read-only path.
-
-Now:
-
-    exit=1 after 11s: pm3: the daemon answering on port 45827 accepted the
-    connection and never answered; not starting a second one — run `pm3 doctor`,
-    or read …/pm3.log for a wedged daemon
-
-Eleven seconds, not ten, because the version probe is a diagnostic and gets one
-second (`try_call(request, timeout_ms=1000)`) while a real command keeps its ten.
-The bound lives *inside* `try_call`, not around it: a `with_timeout_opt` in the
-caller cancels the call, and a cancelled call cannot return `Silent` — it returns
-nothing, which the caller then reads as "no daemon" and answers by spawning one.
-That nesting is what made the first attempt at this fix still spawn a daemon and
-still say `no processes managed`, 44s in.
-
-`scripts/test-silent-daemon.sh` points `daemon.port` at a Python listener that
-accepts and never writes, and asserts the exit status, the message (it names the
-port and is not the build-skew warning), that no daemon was spawned, that the
-report arrives in well under 30s, and that a real daemon still works afterwards —
-silence is not damage.
-
-The token is rotated by `pm3 update`, which already restarts the daemon: the
-old token dies with the process that held it, and the new daemon writes a fresh
-one after the old has exited. That is deliberately not a separate subcommand —
-the sequence after finding `daemon.token` in a backup is a command the operator
-already runs. The update still finishes if the rotation fails, because the apps
-are down at that point; it exits non-zero and says so instead.
-
-A full log disk is survivable, and measured to be: the daemon reports
-`log write failed for …: No space left on device` once every five seconds, keeps
-supervising, and when the space returns says
-`log writes to … work again (2577888 bytes were dropped while the file would not take them)`.
-The count matters as much as the recovery: a gap in a log that is counted is a
-different thing from a gap that is silent.
-`scripts/test-disk-full.sh` fills a tmpfs and frees it under the writer — under
-the writer, because the first version of that measurement used an app that wrote a
-fixed number of lines and then slept, and "no recovery line" was the test not
-writing anything to recover, not the daemon.
-
-A sample is not state, so it is not saved: `dump.json` carries `"memory":"0"` for
-an app holding 8.1mb, because a sample only reaches the file when something else
-saves the dump. The live number is the daemon's answer —
-`pm3 list --json` says `8466432` where the kernel says `VmRSS=8268kB`, and that is
-the one `max_memory_restart` compares against. Reading the dump to judge memory is
-reading a file nobody promised; the first version of `test-memory-restart.sh` did
-exactly that and reported the supervisor as blind.
-
-A restart the operator cannot explain is indistinguishable from a crash, so the
-memory limit names itself:
-
-    App [f1:0] memory 73.3mb over max_memory_restart 20.0mb, restarting
-
-Measured without that line, an app over a 20M limit restarted six times in twelve
-seconds and the log said only `Stopping app:f1 id:0` and
-`App [f1:0] exited with code [0] via signal [SIGINT]` — a clean exit, twice over,
-as if the app had chosen to stop. The next place anyone looks after that is the
-app's own log, where there is nothing, because the limit is the supervisor's.
-
-`scripts/test-memory-restart.sh` measures both halves, because only one of them can
-fail in an obvious way: an app over its 20M limit has to restart *and* the log has
-to name the number, and an app holding the same ~90MB under a 900M limit has to be
-left alone with a real sample (measured `94072832b`). A test that only watched the
-first would pass against a supervisor that restarts everything that has a limit.
-
-A memory restart also pays for itself. `max_restarts` is a budget for restarts, and
-what spends it is a run that ended — in PM2 the increment lives in `HandleExit`, so
-the reload behind `max_memory_restart` has no separate door out of it. Measured,
-`min_uptime = 10000`, `max_restarts = 2` and a limit the app always crosses:
-
-    status=online restarts=8 unstable=0
-
-Eight restarts and the budget untouched: `restart_managed` added to `restarts` itself
-instead of going through `record_restart`, so the number a user watches went up while
-the number that decides anything stayed at zero, and `max_restarts` was not a limit
-at all for this path. Now the same app reaches `errored restarts=2 unstable=2` — it
-stops exactly at the number written — while an app whose runs outlast `min_uptime`
-still restarts freely (`online restarts=4 unstable=0`), which is PM2's rule and the
-reason `min_uptime` exists.
-
-A `stop_exit_codes` entry is an intentional exit, and PM2 reports it that way:
-`HandleExit` folds a listed code into `stopping` alongside "the user asked" and
-`autorestart = false`, then sets `STOPPED_STATUS` (`lib/God.js:447`). Measured, an app
-that exited with its own listed code:
-
-    exit 0 listed:   restarts=0 unstable=0 status=errored
-
-— not restarted, so the list was read, and announced as a crash anyway. `errored` is
-what alerts are built on, so a poller that finishes its work would page someone every
-time it did exactly what it had been told. Now:
-
-    exit 0 listed:   restarts=0 unstable=0 status=stopped
-    exit 3 unlisted: restarts=5 unstable=5 status=errored
-    exit 0, no list: restarts=5
-
-The cron trigger is measured by waiting out a boundary, not by reading the policy
-back: a scheduler that never fires looks exactly like one with nothing due. Measured
-with `rotate_interval = "0 * * * * *"` and `max_size` far above anything the app
-writes, so a rotation in the window can only be the schedule:
-
-    rotated: r1-out__2026-12-03_23-24-00.log (28501 bytes)
-
-and the live log resumes afterwards, because a rotation that stops the pump is worse
-than none. The first version of that suite used `"0 * * * *"` and reported the
-scheduler as silent — it was measuring an *hourly* clock: five fields are the usual
-cron, six add seconds, and from 00:00:30 the next five-field fire is 3570s away
-against 30s for the six-field form. A factor of sixty in how often logs are rotated,
-from one character, so `pm3_test.mbt` now pins both forms against that same clock.
-
-`scripts/test-stop-exit-codes.sh` measures all three, because each is the others'
-false pass: only watching "listed is not restarted" passes against a supervisor that
-restarts nothing; only watching "unlisted is restarted" passes against one that
-ignores the list; and dropping the third lets zero be read as a listed code by
-accident, which is the one an absent list would hit.
-
-`scripts/test-memory-budget.sh` measures both halves, because each is the other's
-false pass: a test that only watches the budget being spent passes against a
-supervisor that stops *all* memory restarts, and one that only watches the app keep
-going passes against a budget nothing reads. The two apps are the same size and
-differ only in `min_uptime`.
-
-The budget is not a trap either, and that is the same measurement. `pm3 restart` on
-the errored app gives `online restarts=1 unstable=0` — a fresh budget, not one
-already spent — and six seconds later it has spent that one too
-(`errored restarts=3 unstable=2`). A limit that only `pm3 delete` could clear would
-turn an automatic restart cap into manual data loss.
+The numbers behind the cap, the deadline and the third row — including the 42s run where a
+second daemon was spawned anyway — are [`the connection cap and the silent
+daemon`](docs/audit.md#the-connection-cap-and-the-silent-daemon).
 
 ## What pm3 refuses to trust
 
