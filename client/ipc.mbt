@@ -339,6 +339,14 @@ pub async fn start_daemon() -> Unit {
   ) catch {
     _ => return
   }
+  // Saying so, because it is a start nobody asked for. PM2 measured: `pm2 list` and `pm2 ping`
+  // with no daemon print `Spawning PM2 daemon with pm2_home=…`, and print it on **stdout**,
+  // where it corrupts machine output — `pm2 jlist` with no daemon does not parse as JSON
+  // (measured). pm3 keeps the fact and moves the stream: stderr, so `pm3 list --json` is still
+  // JSON while a person still sees that a daemon appeared.
+  @stdio.stderr.write(
+    "pm3: spawning the daemon for \{@pm3.pm3_home()} (no daemon was running); its log is \{@pm3.pm3_daemon_log_path()}\n",
+  )
   // The daemon renames itself for `ps` by overwriting its argv block, so the
   // title rides along as an argument: that reserves room for titles longer
   // than `<binary> daemon`, the way PM2's `node …/Daemon.js` command line

@@ -452,6 +452,7 @@ in the list, the way `pm2 start all` does.
 | `pm3 resurrect` | Start the processes that were desired online |
 | `pm3 update` | Restart the daemon with this build, then resurrect what was online |
 | `pm3 doctor [--fix] [--json]` | Report daemons that belong to this home but are not the one `daemon.pid` names |
+| `pm3 ping` | Print `{ msg: 'pong' }`. Like `pm2 ping` it **starts a daemon when none is running**, so it is not a liveness probe — and the start is announced on stderr (see below) |
 | `pm3 kill` | Stop the daemon (and its processes). Idempotent: with no daemon it exits 0 without starting one, and a kill that lands while the previous one is still tearing down also exits 0 (both measured against `pm2 kill`, which exits 0 every time) |
 | `pm3 version` | Print the version |
 
@@ -1205,6 +1206,14 @@ When both day-of-month and day-of-week are restricted, the schedule fires if
   `restart` landing inside it would find no process handle and a zero start time, signal
   nothing, and spawn a second supervisor. The recorded-pid fallback in `stop_managed` is
   what covers it. Measured, it does.
+- **A daemon that pm3 starts on its own is announced.** `pm3 list` (or `ping`, or any
+  command) with no daemon starts one, which is what PM2 does — and PM2 says so:
+  `Spawning PM2 daemon with pm2_home=…`. That line goes to **stdout**, where measured it
+  corrupts machine output: `pm2 jlist` with no daemon does not parse as JSON. pm3 keeps the
+  fact and moves the stream — `pm3: spawning the daemon for <home> (no daemon was running);
+  its log is <path>` on stderr, so `pm3 list --json` stays JSON while a person still sees
+  the daemon appear. Measured, two clients racing their first command produce one line, not
+  two: the start lock admits one spawner.
 - **`kill` is idempotent, and it does not start what it is about to kill.** Measured,
   `pm3 kill` twice in a row exited 0 then **1**: the second landed while the first was still
   tearing down and read `refused: the daemon is shutting down; nothing was done`, which
