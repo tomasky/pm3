@@ -208,6 +208,21 @@ pub fn remove_symlink(path : String) -> Bool {
 }
 
 ///|
+/// The owner of the symlink itself, or `None` when `path` is not one.
+///
+/// `file_uid` uses `stat`, which follows the link and answers the *target's* owner; that made a
+/// link planted by another user look like this daemon's own whenever the target was owned by
+/// this user.
+pub fn symlink_uid(path : String) -> Int32? {
+  let uid = pm3_link_uid(@utf8.encode(path))
+  if uid < 0 {
+    None
+  } else {
+    Some(uid)
+  }
+}
+
+///|
 /// Whether `path` is a symlink, without touching it.
 pub fn is_symlink(path : String) -> Bool {
   pm3_is_symlink(@utf8.encode(path)) == 1
@@ -220,3 +235,7 @@ pub extern "C" fn pm3_remove_symlink(path : Bytes) -> Int32 = "pm3_remove_symlin
 ///|
 #borrow(path)
 pub extern "C" fn pm3_is_symlink(path : Bytes) -> Int32 = "pm3_is_symlink"
+
+///|
+#borrow(path)
+pub extern "C" fn pm3_link_uid(path : Bytes) -> Int32 = "pm3_link_uid"

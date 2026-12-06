@@ -74,6 +74,8 @@ pub fn pm3_is_symlink(Bytes) -> Int32
 
 pub fn pm3_kill(Int32, Int32) -> Int32
 
+pub fn pm3_link_uid(Bytes) -> Int32
+
 pub fn pm3_local_offset(Int64) -> Int32
 
 pub fn pm3_pagesize() -> Int32
@@ -149,6 +151,8 @@ pub async fn stop_all_managed(DaemonState, Array[Managed]) -> Unit
 pub async fn stop_managed(DaemonState, Managed) -> Unit
 
 pub async fn sweep_compress_temps(DaemonState) -> Unit
+
+pub fn symlink_uid(String) -> Int32?
 
 pub fn unlock_apps(Array[Managed]) -> Unit
 

@@ -103,6 +103,41 @@ else
   echo "  SKIP: a file owned by another uid needs root and a second user"
 fi
 
+# 5. A symlink on the path. The user's own is followed (their decision); another account's is
+#    removed, because it is not. Measured before this, with `--out-file` in a world-writable
+#    directory and a link planted by a second user, the app's output was appended into a
+#    root-owned file of the attacker's choosing while the start answer only said the link would
+#    be followed — `TARGET-ORIGINAL` grew a line.
+"$PM3" kill >/dev/null 2>&1
+sleep 1
+printf 'OWN-TARGET\n' >"$work/own-target.log"
+ln -sfn "$work/own-target.log" "$work/own-link.log"
+msg=$(start_out "$work/own-link.log" e)
+sleep 2
+[ -L "$work/own-link.log" ] || fail "a symlink this user made was removed; it is their decision"
+grep -q 'SECRET_TOKEN' "$work/own-target.log" || fail "a symlink this user made was not followed"
+echo "$msg" | grep -q 'follows it' || fail "the answer does not say the user's link is followed: $msg"
+echo "  own symlink: kept and followed, and the answer says so"
+
+"$PM3" kill >/dev/null 2>&1
+sleep 1
+if [ "$(id -u)" -eq 0 ] && [ -n "$(getent passwd daemon 2>/dev/null)" ]; then
+  printf 'FOREIGN-TARGET\n' >"$work/foreign-target.log"
+  chmod 0644 "$work/foreign-target.log"
+  rm -f "$work/shared/planted.log"
+  ln -sfn "$work/foreign-target.log" "$work/shared/planted.log"
+  chown -h daemon:daemon "$work/shared/planted.log"
+  msg=$(start_out "$work/shared/planted.log" f)
+  sleep 2
+  grep -q 'SECRET_TOKEN' "$work/foreign-target.log" &&
+    fail "the app's output followed a symlink owned by another account"
+  [ -L "$work/shared/planted.log" ] && fail "a symlink owned by another account was left in place"
+  echo "$msg" | grep -q 'owned by uid' || fail "the answer does not name the link's owner: $msg"
+  echo "  symlink owned by another account: removed, not followed, and named on start"
+else
+  echo "  SKIP: a symlink owned by another account needs root and a second user"
+fi
+
 "$PM3" kill >/dev/null 2>&1 || true
 sleep 1
-echo "OK: an --out-file that is not private is named on start, and a private one is left quiet"
+echo "OK: an --out-file that is not private is named on start, a private one is left quiet, and a link another account planted is not followed"

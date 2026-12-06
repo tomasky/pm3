@@ -63,19 +63,37 @@ pub struct LogSink {
 /// user. A `--out-log` a user pointed at a link on purpose is their decision, so it only gets a
 /// line on the daemon log.
 async fn report_log_symlink(path : String) -> Unit {
-  if is_symlink(path) {
-    if path.has_prefix(@pm3.pm3_log_dir()) {
-      if remove_symlink(path) {
-        daemon_log(
-          "removed a symlink at \{path}: a managed log is opened by path, and a link there would send its output somewhere else",
-        )
-      }
-    } else {
+  if !is_symlink(path) {
+    return
+  }
+  if path.has_prefix(@pm3.pm3_log_dir()) {
+    if remove_symlink(path) {
       daemon_log(
-        "warning: \{path} is a symlink, and writing to it follows the link",
+        "removed a symlink at \{path}: a managed log is opened by path, and a link there would send its output somewhere else",
       )
     }
+    return
   }
+  // A link the user made on purpose is theirs to keep — `--out-file /var/log/current` is a real
+  // setup, and following it only gets a warning. A link owned by *another* account is not that
+  // decision: measured, with `--out-file` in a world-writable directory and a link planted by a
+  // second user, the app's output was appended into a root-owned file of the attacker's choosing
+  // (`TARGET-ORIGINAL` grew a line) while the start answer only said the link would be followed.
+  match symlink_uid(path) {
+    Some(uid) =>
+      if uid != effective_uid() {
+        if remove_symlink(path) {
+          daemon_log(
+            "removed a symlink at \{path} owned by uid \{uid}, not by this daemon's user: a log opened by path would follow it into a file another account chose",
+          )
+        }
+        return
+      }
+    None => ()
+  }
+  daemon_log(
+    "warning: \{path} is a symlink, and writing to it follows the link",
+  )
 }
 
 ///|

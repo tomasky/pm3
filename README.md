@@ -1420,6 +1420,23 @@ started c (pm_id 2); warning: /tmp/…/mine.log is 00644, so this app's output i
                      other local users; chmod 600 it
 ```
 
+A symlink on that path is split by who made it. Measured, with `--out-file` in a world-writable
+directory and a link planted by a second user, the app's output was appended into a root-owned
+file of the attacker's choosing while the answer only said the link would be followed
+(`TARGET-ORIGINAL` grew a line). A link **this user** made is their decision — `--out-file
+/var/log/current` is a real setup — so it is kept and following it is announced; a link owned by
+**another account** is removed before the log is opened, and the answer says so:
+
+```
+started a (pm_id 0); warning: …/app.log is a symlink owned by uid 1, not by this daemon's user;
+                     it is removed and the log is written in its place
+```
+
+The owner is read with `lstat`, not `stat`: the first version of this asked `file_uid`, which
+follows the link and answers the *target's* owner — so a link planted by another user looked like
+the daemon's own whenever the target belonged to it, and the attack went through with a warning
+saying it would.
+
 A fresh path is created `0600` and gets no warning, and so is a `0600` file this user owns — an
 answer that warned about every `--out-file` would be noise. The path stays the user's decision;
 pm3 reports the cost rather than taking the path over.

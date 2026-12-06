@@ -238,7 +238,19 @@ fn log_path_warnings(app : @pm3.App) -> String {
       continue
     }
     if is_symlink(path) {
-      problems.push("\{path} is a symlink, so the output follows it")
+      // Two symlinks, two outcomes: the user's own is followed (and says so), another account's
+      // is removed before the log is opened, because it is not the user's decision to make.
+      match symlink_uid(path) {
+        Some(uid) =>
+          if uid != effective_uid() {
+            problems.push(
+              "\{path} is a symlink owned by uid \{uid}, not by this daemon's user; it is removed and the log is written in its place",
+            )
+          } else {
+            problems.push("\{path} is a symlink, so the output follows it")
+          }
+        None => problems.push("\{path} is a symlink, so the output follows it")
+      }
       continue
     }
     match (file_uid(path), file_mode(path)) {

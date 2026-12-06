@@ -263,3 +263,17 @@ int32_t pm3_is_symlink(unsigned char *path) {
   }
   return S_ISLNK(st.st_mode) ? 1 : 0;
 }
+
+/* Owner of the link itself, or -1 when `path` is not a symlink.
+ *
+ * `stat` follows the link, so `pm3_file_uid` answers the *target's* owner — which made a link
+ * planted by another user look like this daemon's own when the target was root-owned. `lstat`
+ * is what names the account that created the link. */
+MOONBIT_FFI_EXPORT
+int32_t pm3_link_uid(unsigned char *path) {
+  struct stat st;
+  if (lstat((const char *)path, &st) != 0 || !S_ISLNK(st.st_mode)) {
+    return -1;
+  }
+  return (int32_t)st.st_uid;
+}
