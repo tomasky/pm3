@@ -527,12 +527,109 @@ async fn cmd_start(args : Array[String]) -> Unit {
 
 ///|
 /// `pm3 stop|restart|delete [name]`
+
+///|
+/// The `opts` key an option sets, and whether it takes a value, for the commands that accept
+/// `start`'s options — `restart` is the one. Measured on PM2 7.1.3: `pm2 restart a
+/// --cron-restart '*/5 * * * *'` exits 0 and changes `pm2_env.cron_restart`, and
+/// `--max-memory-restart 100M` changes the limit the same way.
+fn restart_option_of(flag : String) -> (String, Bool)? {
+  match flag {
+    "--namespace" => Some(("namespace", true))
+    "--interpreter" | "-i" => Some(("interpreter", true))
+    "--interpreter-args" | "--node-args" => Some(("interpreter_args", true))
+    "--cwd" => Some(("cwd", true))
+    "--out-file" => Some(("out_log", true))
+    "--err-file" => Some(("err_log", true))
+    "--log-date-format" => Some(("log_date_format", true))
+    "--max-restarts" => Some(("max_restarts", true))
+    "--restart-delay" => Some(("restart_delay", true))
+    "--min-uptime" => Some(("min_uptime", true))
+    "--max-memory-restart" => Some(("max_memory_restart", true))
+    "--kill-timeout" => Some(("kill_timeout", true))
+    "--kill-signal" => Some(("kill_signal", true))
+    "--stop-exit-codes" => Some(("stop_exit_codes", true))
+    "--cron-restart" => Some(("cron_restart", true))
+    "--env" | "-e" => Some(("env", true))
+    "--merge-logs" => Some(("merge_logs", false))
+    "--no-autorestart" => Some(("autorestart", false))
+    _ => None
+  }
+}
+
+///|
 async fn cmd_lifecycle(command : String, args : Array[String]) -> Unit {
-  let name = if args.length() > 0 { args[0] } else { "" }
-  let request = if name.length() > 0 {
-    @pm3.Request::with_args(command, [name])
+  let names : Array[String] = []
+  let opts : Map[String, String] = Map([])
+  let env : Map[String, String] = Map([])
+  let mut after_separator = false
+  let mut i = 0
+  while i < args.length() {
+    let arg = args[i]
+    if after_separator {
+      names.push(arg)
+      i = i + 1
+      continue
+    }
+    if arg == "--" {
+      after_separator = true
+      i = i + 1
+      continue
+    }
+    let option = if command == "restart" {
+      restart_option_of(arg)
+    } else {
+      None
+    }
+    match option {
+      Some((key, takes_value)) =>
+        if takes_value {
+          if i + 1 >= args.length() {
+            print_error("pm3: option \{arg} requires a value")
+            return
+          }
+          let value = args[i + 1]
+          if key == "env" {
+            match value.split_once("=") {
+              Some((name, val)) =>
+                env.set(name.trim().to_owned(), val.to_owned())
+              None => {
+                print_error("pm3: --env expects KEY=VALUE")
+                return
+              }
+            }
+          } else {
+            opts.set(key, value)
+          }
+          i = i + 2
+        } else {
+          opts.set(key, if key == "autorestart" { "false" } else { "true" })
+          i = i + 1
+        }
+      None =>
+        // Measured, `pm2 stop a --bogus-option` prints `error: unknown option '--bogus-option'`
+        // and exits 1. This used to drop everything after the first argument on the floor and
+        // report success, so `pm3 restart a --cron-restart '…'` looked like it had worked and
+        // the typo in `--bogus-option` was invisible.
+        if arg.has_prefix("-") {
+          print_error("pm3: error: unknown option '\{arg}'")
+          return
+        } else {
+          names.push(arg)
+          i = i + 1
+        }
+    }
+  }
+  if env.length() > 0 {
+    opts.set("env_json", @json.to_json(env).stringify())
+  }
+  let request = if names.length() > 0 {
+    @pm3.Request::with_args(command, names)
   } else {
     @pm3.Request::new(command)
+  }
+  for key, value in opts {
+    request.opts.set(key, value)
   }
   let response = call(request)
   if response.ok {

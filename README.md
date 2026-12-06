@@ -125,7 +125,7 @@ The suites, by what they hold:
 | one daemon, one start | `concurrent-start`, `start-window`, `silent-daemon`, `control-lockout`, `connection-flood` |
 | lifecycle under load | `concurrent-lifecycle`, `internal-restart-race`, `kill-under-load`, `restart-storm`, `stop-idempotent`, `stop-exit-codes`, `halt-budget` |
 | the daemon's bookkeeping | `orphan-reaping`, `doctor-orphan`, `daemonizing-app`, `resurrect-missing`, `update-partial` |
-| supervision settings | `cron-restart`, `memory-restart`, `memory-budget`, `start-window` |
+| supervision settings | `cron-restart`, `lifecycle-options`, `memory-restart`, `memory-budget`, `start-window` |
 | the state directory | `state-permissions`, `state-dir-security`, `doctor-permissions`, `token-lifetime`, `dump-atomic`, `dump-forward-compat` |
 | the process list | `many-apps`, `long-names`, `memory-restart`, `memory-budget` |
 | logs | `logs-tail`, `cron-rotate`, `compress-atomicity`, `disk-full`, `out-file-warnings` |
@@ -437,7 +437,7 @@ in the list, the way `pm2 start all` does.
 | `pm3 list` (aliases `ls`, `ps`, `status`) | Table of managed processes with PM2's columns, plus running/total counts and total CPU and memory |
 | `pm3 describe <name\|id>` (aliases `desc`, `info`, `show`) | Full configuration and runtime state |
 | `pm3 stop [name\|id\|namespace\|all]` | Stop one process, a whole namespace, or all when `all` (or no name) is given |
-| `pm3 restart [name\|id\|namespace\|all]` | Restart one process, a whole namespace, or all (resets the restart counter) |
+| `pm3 restart [targets…] [options]` | Restart one or more processes, a namespace, or all (resets the restart counter). Accepts `start`'s settings — `pm3 restart a --cron-restart '0 3 * * *'` changes the pattern, measured the way `pm2 restart` does — and refuses an option or a target it does not know instead of reporting success (both exit 1) |
 | `pm3 delete [name\|id\|namespace\|all]` (alias `del`) | Stop and remove processes; a namespace name removes all of its apps |
 | `pm3 logs [name\|id\|namespace] [--lines N] [--nostream] [--timestamp [fmt]] [--out] [--err] [--raw]` | Tail the logs, then stream new lines (PM2's behaviour); `--nostream` keeps the tail alone |
 | `pm3 flush [name]` | Truncate the live log(s) |

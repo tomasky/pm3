@@ -420,17 +420,45 @@ fn select_apps(state : DaemonState, request : @pm3.Request) -> Array[Managed] {
 fn select_lifecycle_apps(
   state : DaemonState,
   request : @pm3.Request,
-) -> Array[Managed] {
+) -> (Array[Managed], Array[String]) {
   if request.args.length() == 0 {
-    return state.ordered()
+    return (state.ordered(), [])
   }
-  let name = request.args[0]
-  // `all` is a keyword, the way it is in `pm2 stop|restart|delete all`: it
-  // takes every process, even one that happens to be called `all`.
-  if name == "all" {
-    return state.ordered()
+  let apps : Array[Managed] = []
+  let seen : Array[Int32] = []
+  let missing : Array[String] = []
+  for name in request.args {
+    // `all` is a keyword, the way it is in `pm2 stop|restart|delete all`: it takes every
+    // process, even one that happens to be called `all`.
+    let targets = if name == "all" {
+      state.ordered()
+    } else {
+      lifecycle_targets(state, name)
+    }
+    if targets.length() == 0 {
+      missing.push(name)
+      continue
+    }
+    // An argument list can name the same app twice (`pm3 restart a 0`); one restart is what
+    // `pm2` does with it, so the second mention is not a second lifecycle command.
+    for managed in targets {
+      if !seen.contains(managed.app.pm_id) {
+        seen.push(managed.app.pm_id)
+        apps.push(managed)
+      }
+    }
   }
-  // A number is a pm_id, the way `pm2 stop|restart|delete <id>` reads it.
+  (apps, missing)
+}
+
+///|
+/// The apps one `stop|restart|delete` target selects: a pm_id, a name, or a namespace.
+///
+/// PM2's word for a miss is "Process or Namespace … not found", which is what the third case
+/// is here. Measured, `pm2 stop a extra-junk` stops `a`, prints that error for `extra-junk`,
+/// and exits 1 — the command is not all-or-nothing, and the exit code is the part a script
+/// reads.
+fn lifecycle_targets(state : DaemonState, name : String) -> Array[Managed] {
   match @pm3.parse_non_negative_int(name) {
     Some(id) =>
       match state.get(id) {
@@ -450,6 +478,18 @@ fn select_lifecycle_apps(
       }
       out
     }
+  }
+}
+
+///|
+/// What to append to a lifecycle answer when some of its targets did not exist. The work that
+/// could be done was done — PM2's measured behaviour — so this is the honest half of the answer,
+/// not a reason to refuse the rest.
+fn missing_targets_note(missing : Array[String]) -> String {
+  if missing.length() == 0 {
+    ""
+  } else {
+    "; no such process or namespace: \{missing.join(", ")}"
   }
 }
 
@@ -540,7 +580,7 @@ async fn dispatch(
     "start" => handle_start(group, state, request)
     "start_apps" => handle_start_apps(group, state, request)
     "stop" => {
-      let apps = select_lifecycle_apps(state, request)
+      let (apps, missing) = select_lifecycle_apps(state, request)
       if apps.length() == 0 {
         @pm3.Response::failure(
           lifecycle_miss(request) + miss_hint(state, request),
@@ -558,11 +598,32 @@ async fn dispatch(
         defer unlock_apps(apps)
         stop_all_managed(state, apps)
         state.save()
-        @pm3.Response::success("stopped \{apps.length()} process(es)")
+        // A target that did not exist is named and the exit code is a failure, the way
+        // `pm2 stop a extra-junk` measured: `a` stops, `extra-junk` is reported, exit 1.
+        match missing.length() {
+          0 => @pm3.Response::success("stopped \{apps.length()} process(es)")
+          _ =>
+            @pm3.Response::failure(
+              "stopped \{apps.length()} process(es)" +
+              missing_targets_note(missing),
+            )
+        }
       }
     }
     "restart" => {
-      let apps = select_lifecycle_apps(state, request)
+      let (apps, missing) = select_lifecycle_apps(state, request)
+      // `pm2 restart a --cron-restart '*/5 * * * *'` changes the setting — measured, exit 0 and
+      // `pm2_env.cron_restart` holds the new pattern; `--max-memory-restart` measured the same.
+      // A pattern that cannot fire is refused *before* anything is stopped, so a typo costs
+      // nothing, and the same options are applied to every target the way `restart all` needs.
+      match request.opts.get("cron_restart") {
+        Some(value) =>
+          match @pm3.cron_value_problem(value) {
+            Some(problem) => return @pm3.Response::failure(problem)
+            None => ()
+          }
+        None => ()
+      }
       if apps.length() == 0 {
         @pm3.Response::failure(
           lifecycle_miss(request) + miss_hint(state, request),
@@ -578,13 +639,25 @@ async fn dispatch(
         // table, and a refusal would break a script that works there.
         lock_apps(apps)
         defer unlock_apps(apps)
+        if request.opts.length() > 0 {
+          for managed in apps {
+            ignore(apply_start_opts(managed.app, request.opts))
+          }
+        }
         restart_all_managed(group, state, apps)
         state.save()
-        @pm3.Response::success("restarted \{apps.length()} process(es)")
+        match missing.length() {
+          0 => @pm3.Response::success("restarted \{apps.length()} process(es)")
+          _ =>
+            @pm3.Response::failure(
+              "restarted \{apps.length()} process(es)" +
+              missing_targets_note(missing),
+            )
+        }
       }
     }
     "delete" => {
-      let apps = select_lifecycle_apps(state, request)
+      let (apps, missing) = select_lifecycle_apps(state, request)
       if apps.length() == 0 {
         @pm3.Response::failure(
           lifecycle_miss(request) + miss_hint(state, request),
@@ -603,7 +676,14 @@ async fn dispatch(
         for managed in apps {
           delete_managed(state, managed)
         }
-        @pm3.Response::success("deleted \{apps.length()} process(es)")
+        match missing.length() {
+          0 => @pm3.Response::success("deleted \{apps.length()} process(es)")
+          _ =>
+            @pm3.Response::failure(
+              "deleted \{apps.length()} process(es)" +
+              missing_targets_note(missing),
+            )
+        }
       }
     }
     "flush" =>
