@@ -55,6 +55,30 @@ pub struct LogSink {
 }
 
 ///|
+/// A log opened by path follows a symlink; a managed one is made ours again, a user's is left
+/// alone and named.
+///
+/// Measured, with `logs/` writable by another user and the home traversable, a planted
+/// `a-out.log -> <someone else's file>` took the app's output into that file, as the daemon's
+/// user. A `--out-log` a user pointed at a link on purpose is their decision, so it only gets a
+/// line on the daemon log.
+async fn report_log_symlink(path : String) -> Unit {
+  if is_symlink(path) {
+    if path.has_prefix(@pm3.pm3_log_dir()) {
+      if remove_symlink(path) {
+        daemon_log(
+          "removed a symlink at \{path}: a managed log is opened by path, and a link there would send its output somewhere else",
+        )
+      }
+    } else {
+      daemon_log(
+        "warning: \{path} is a symlink, and writing to it follows the link",
+      )
+    }
+  }
+}
+
+///|
 /// Open (creating if needed) the log file at `path`.
 pub async fn LogSink::open(
   path : String,
@@ -62,6 +86,7 @@ pub async fn LogSink::open(
   compress_queue : @async.Queue[String],
   redirect_stderr : Bool,
 ) -> LogSink {
+  report_log_symlink(path)
   let file = @fs.open(
     path,
     mode=@fs.WriteOnly,
@@ -143,6 +168,13 @@ fn LogSink::close_live(self : LogSink) -> Unit {
 /// when the file cannot be opened; `needs_open` then stays set so a later
 /// write (or the runner) retries.
 async fn LogSink::open_live(self : LogSink) -> Unit {
+  // A log file is opened by path again after every rotation, and `open(2)` follows a symlink:
+  // measured, with `logs/` writable by another user, a planted `a-out.log -> /root/…` took the
+  // app's output into that file (the daemon's own user could not have written it otherwise).
+  // The link is removed rather than followed, and said so on the daemon log — a silent
+  // redirect to a file of someone else's choosing is exactly the kind of quiet failure this
+  // audit is about.
+  report_log_symlink(self.path)
   self.file = Some(
     // `0600`: an app's stdout is where a startup banner prints its connection
     // string and its token, before anyone thinks about who can read the file.

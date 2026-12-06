@@ -142,6 +142,35 @@ grep -q 'warning: the state directory' "$work/home/pm3.log" &&
 as_nobody "$PM3 doctor" >/dev/null 2>&1 || fail "doctor fails on a private home: $(as_nobody "$PM3 doctor" 2>&1 | grep -E 'fail' | head -2)"
 echo "  0700 home owned by the daemon's user: no warning, doctor clean"
 
+# 5. A log opened by path follows a symlink. Measured on the previous build, with `logs/`
+#    writable by another user and the home traversable: a planted `a-out.log -> <someone
+#    else's file>` took the app's output into that file — 16 bytes became 38, owned by root,
+#    while the daemon ran as `nobody`. A managed log is now made ours again.
 as_nobody "$PM3 kill" >/dev/null 2>&1 || true
 sleep 1
-echo "OK: a home others can write still serves, and the two files that would hand the daemon away are refused by name"
+rm -rf "${work:?}/home"
+mkdir -p "$work/home/logs"
+chown -R "nobody:$nogroup" "$work/home"
+chmod 0755 "$work/home"
+chmod 0777 "$work/home/logs"
+printf 'TARGET-ORIGINAL\n' >"$work/victim.txt"
+chmod 0666 "$work/victim.txt"
+printf '#!/bin/sh\necho "MARKER-FROM-APP"\nsleep 300\n' >"$work/logger.sh"
+chmod 0755 "$work/logger.sh"
+as_daemon "ln -sfn $work/victim.txt $work/home/logs/logger-out.log" ||
+  fail "could not plant the log symlink (needs a writable logs dir)"
+as_nobody "$PM3 start $work/logger.sh --name logger" >/dev/null 2>&1
+sleep 3
+grep -q MARKER-FROM-APP "$work/victim.txt" &&
+  fail "the app's output followed a planted symlink into another file"
+[ -L "$work/home/logs/logger-out.log" ] &&
+  fail "the planted symlink is still there: the daemon wrote through it or left it in place"
+grep -q 'removed a symlink' "$work/home/pm3.log" ||
+  fail "the symlink was removed silently: $(grep -ci symlink "$work/home/pm3.log") lines about it"
+grep -q MARKER-FROM-APP "$work/home/logs/logger-out.log" 2>/dev/null ||
+  fail "the app's output did not reach its own log after the symlink was removed"
+echo "  planted log symlink: removed and named in the log, output stayed in the app's own file"
+
+as_nobody "$PM3 kill" >/dev/null 2>&1 || true
+sleep 1
+echo "OK: a home others can write still serves, the files that would hand the daemon away are refused by name, and a planted log symlink is not followed"

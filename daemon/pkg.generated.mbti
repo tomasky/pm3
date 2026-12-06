@@ -44,6 +44,8 @@ pub async fn group_is_ours(@pm3.App) -> Bool
 
 pub async fn halt_all_managed(DaemonState, Array[Managed]) -> Unit
 
+pub fn is_symlink(String) -> Bool
+
 pub async fn kill_tree(Int32, Int32) -> Int32
 
 pub async fn lock_apps(Array[Managed]) -> Unit
@@ -68,6 +70,8 @@ pub fn pm3_geteuid() -> Int32
 
 pub fn pm3_getpid() -> Int32
 
+pub fn pm3_is_symlink(Bytes) -> Int32
+
 pub fn pm3_kill(Int32, Int32) -> Int32
 
 pub fn pm3_local_offset(Int64) -> Int32
@@ -79,6 +83,8 @@ pub fn pm3_pid_alive(Int32) -> Int32
 pub fn pm3_prctl_set_child_subreaper() -> Int32
 
 pub fn pm3_reap_pid(Int32) -> Int32
+
+pub fn pm3_remove_symlink(Bytes) -> Int32
 
 pub fn pm3_reopen_stderr(Bytes) -> Unit
 
@@ -93,6 +99,8 @@ pub async fn read_cpu_ticks(Int32) -> Int64
 pub async fn read_rss_bytes(Int32) -> Int64
 
 pub async fn reap_orphans(DaemonState) -> Int32
+
+pub fn remove_symlink(String) -> Bool
 
 pub async fn resolve_script(String, String) -> String?
 

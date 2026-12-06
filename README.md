@@ -1378,6 +1378,23 @@ holds those four, and needs root and the `nobody` user — it says SKIP out loud
 Against the pre-fix build it fails at the control, because that build served from a `0777` home
 without saying anything.
 
+A managed log is opened by path again after every rotation, and `open(2)` follows a symlink.
+Measured, with a state directory another user could traverse and a `logs/` they could write — the
+shape a shared volume produces, or a `chmod 777` by hand:
+
+```
+user `daemon` plants  logs/a-out.log -> <a file of someone else's>
+the app writes its banner                  the target file grows: 16 bytes became 38, owned by
+                                           root, while the daemon ran as `nobody`
+```
+
+That is a write into a file of the attacker's choosing, with the daemon's privileges. A managed
+log path that is a symlink is now **removed** before it is opened, and the removal is named on the
+daemon log — a redirect is exactly the kind of quiet failure this is about. A `--out-file` the
+user pointed at a link on purpose is a decision and not an attack, so that one is kept and gets a
+`warning: … is a symlink` line instead. Measured after: the planted link is gone, the victim's
+file is untouched, and the app's output reaches its own log.
+
 The token outlives the daemon, and that is on purpose. Measured: `pm3 kill` leaves
 `daemon.token` byte for byte, the next daemon adopts it rather than minting a new one, and a
 request carrying the token from **before** the kill is accepted — `scripts/token_probe.py`

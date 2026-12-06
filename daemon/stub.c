@@ -233,3 +233,33 @@ MOONBIT_FFI_EXPORT
 int32_t pm3_geteuid(void) {
   return (int32_t)geteuid();
 }
+
+/* Remove `path` when it is a symlink, and answer 1 when one was removed.
+ *
+ * A managed log is opened by path on every rotation, and `open(2)` follows a symlink: measured,
+ * with a state directory other users could reach and a `logs/` they could write, a planted
+ * `a-out.log -> /root/authorized_keys` took the app's output into that file. Removing the link
+ * before opening makes the file this daemon's own again; the alternative, `O_NOFOLLOW`, would
+ * also refuse a symlink a user placed on purpose, so it is only the managed paths that get this
+ * treatment. Returns 0 for "not a symlink", -1 when lstat failed. */
+MOONBIT_FFI_EXPORT
+int32_t pm3_remove_symlink(unsigned char *path) {
+  struct stat st;
+  if (lstat((const char *)path, &st) != 0) {
+    return -1;
+  }
+  if (!S_ISLNK(st.st_mode)) {
+    return 0;
+  }
+  return unlink((const char *)path) == 0 ? 1 : -1;
+}
+
+/* Whether `path` is a symlink: 1 or 0, -1 when lstat failed. */
+MOONBIT_FFI_EXPORT
+int32_t pm3_is_symlink(unsigned char *path) {
+  struct stat st;
+  if (lstat((const char *)path, &st) != 0) {
+    return -1;
+  }
+  return S_ISLNK(st.st_mode) ? 1 : 0;
+}

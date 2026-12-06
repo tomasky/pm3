@@ -190,3 +190,33 @@ pub extern "C" fn pm3_file_uid(path : Bytes) -> Int32 = "pm3_file_uid"
 
 ///|
 pub extern "C" fn pm3_geteuid() -> Int32 = "pm3_geteuid"
+
+///|
+/// Whether the file at `path` is a symlink, and remove it when it is.
+///
+/// A managed log is opened by path on every rotation and `open(2)` follows a symlink. Measured,
+/// with a `logs/` other users could write, a planted `a-out.log -> <someone else's file>` took
+/// the app's output into that file. The link is removed before the open, so the file is this
+/// daemon's own again.
+///
+/// `O_NOFOLLOW` would do the same thing at the open itself, and is not reachable from here: the
+/// file API takes a path, not a descriptor. It is applied only to the paths pm3 builds itself; a
+/// user who points `--out-log` at a link on purpose keeps it, and `is_symlink` lets the daemon
+/// say so instead of silently following it.
+pub fn remove_symlink(path : String) -> Bool {
+  pm3_remove_symlink(@utf8.encode(path)) == 1
+}
+
+///|
+/// Whether `path` is a symlink, without touching it.
+pub fn is_symlink(path : String) -> Bool {
+  pm3_is_symlink(@utf8.encode(path)) == 1
+}
+
+///|
+#borrow(path)
+pub extern "C" fn pm3_remove_symlink(path : Bytes) -> Int32 = "pm3_remove_symlink"
+
+///|
+#borrow(path)
+pub extern "C" fn pm3_is_symlink(path : Bytes) -> Int32 = "pm3_is_symlink"
