@@ -204,13 +204,64 @@ async fn handle_start(
       match resolve_start_spec(app) {
         Err(message) => @pm3.Response::failure(message)
         Ok(_) => {
+          let warning = log_path_warnings(app)
+          if warning.length() > 0 {
+            daemon_log("App [\{name}] warning: \{warning}")
+          }
           let managed = state.add(app)
           start_managed(group, state, managed)
           state.save()
-          @pm3.Response::success("started \{name} (pm_id \{managed.app.pm_id})")
+          @pm3.Response::success(
+            "started \{name} (pm_id \{managed.app.pm_id})\{warning}",
+          )
         }
       }
     }
+  }
+}
+
+///|
+/// What is wrong with an app's explicit log paths, if anything, as one line to append to
+/// the `start` answer.
+///
+/// A managed log is created `0600` by the daemon, and a symlink on it is removed (`sink.mbt`).
+/// An `--out-file`/`--err-file` is the user's own path, and pm3 cannot make the same promise
+/// about it: measured, a file another user had already created `0666` in a world-writable
+/// directory was appended to unchanged, so the app's `SECRET_TOKEN=…` banner landed in a file
+/// every local user could read — with `pm3 start` saying nothing but `started b (pm_id 1)`.
+/// The path stays the user's decision, so this says what it costs instead of taking it over.
+fn log_path_warnings(app : @pm3.App) -> String {
+  let paths : Array[String] = [app.out_log, app.err_log]
+  let problems : Array[String] = []
+  for path in paths {
+    if path.length() == 0 || path.has_prefix(@pm3.pm3_log_dir()) {
+      continue
+    }
+    if is_symlink(path) {
+      problems.push("\{path} is a symlink, so the output follows it")
+      continue
+    }
+    match (file_uid(path), file_mode(path)) {
+      (Some(uid), Some(mode)) =>
+        if uid != effective_uid() {
+          problems.push(
+            "\{path} is owned by uid \{uid}, not by this daemon's user, so another account controls this app's output",
+          )
+        } else {
+          let shared : Int32 = 0o077
+          if (mode & shared) != 0 {
+            problems.push(
+              "\{path} is 0\{octal(mode)}, so this app's output is readable by other local users; chmod 600 it",
+            )
+          }
+        }
+      _ => ()
+    }
+  }
+  if problems.length() == 0 {
+    ""
+  } else {
+    "; warning: " + problems.join("; ")
   }
 }
 

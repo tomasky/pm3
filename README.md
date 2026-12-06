@@ -1407,6 +1407,26 @@ The consequence has to be said plainly: **`pm3 kill` does not invalidate a leake
 and neither does a reboot. If `daemon.token` was in a backup, `pm3 update` is the command
 that makes the copy worthless, not `pm3 kill`.
 
+A log path the user chose (`--out-file`, `--err-file`) is not one pm3 can promise anything
+about, and it says so when the promise would not hold. Measured, a file another user had already
+created `0666` in a world-writable directory was appended to **unchanged**, so the app's
+`SECRET_TOKEN=…` banner landed in a file every local user could read — and `pm3 start` said
+nothing but `started b (pm_id 1)`. Now the answer carries it:
+
+```
+started b (pm_id 0); warning: /tmp/…/app.log is owned by uid 1, not by this daemon's user,
+                     so another account controls this app's output
+started c (pm_id 2); warning: /tmp/…/mine.log is 00644, so this app's output is readable by
+                     other local users; chmod 600 it
+```
+
+A fresh path is created `0600` and gets no warning, and so is a `0600` file this user owns — an
+answer that warned about every `--out-file` would be noise. The path stays the user's decision;
+pm3 reports the cost rather than taking the path over.
+`scripts/test-out-file-warnings.sh` holds all four cases (fresh, own `0644`, own `0600`, another
+uid's file) and the last one needs root and a second user. Against the pre-fix build it fails
+with `a 0644 --out-file was not warned about: started b (pm_id 1)`.
+
 `dump.json` is written `0600` for the same reason: it carries each app's `env`
 verbatim, so the file the daemon uses to remember its process list is also a
 file of the database passwords those apps were started with. It was `0644`
