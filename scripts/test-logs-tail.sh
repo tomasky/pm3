@@ -86,6 +86,22 @@ st=$(status_of t1)
 [ "$st" = "online" ] || fail "t1 is '$st' after pm3 logs was interrupted"
 "$P" doctor >/dev/null 2>&1 || fail "doctor reports a problem after pm3 logs was interrupted"
 
+# 5. The default log file names are PM2's. Measured, `pm2 logs` prints
+#    `~/.pm2/logs/<name>-out.log` and `~/.pm2/logs/<name>-error.log`, while pm3 wrote
+#    `<name>-err.log` — a script or a log shipper following PM2's name watched a file nothing
+#    wrote, and pm3 created a second, empty one without saying so.
+out_header=$("$P" logs t1 --nostream --lines 1 2>/dev/null |
+  grep -E 'last [0-9]+ lines:' | sed 's/^.*logs\///; s/ last .*//')
+case "$out_header" in
+  "t1-out.log
+t1-error.log" | "t1-error.log
+t1-out.log") ;;
+  *)
+    fail "the default log names are not PM2's: $(echo "$out_header" | tr '\n' ' ')"
+    ;;
+esac
+echo "  default names: $(echo "$out_header" | tr '\n' ' ')"
+
 "$P" kill >/dev/null 2>&1 || true
 wait_for_no_daemon || fail "pm3 kill left a daemon behind"
-echo "OK: pm3 logs tails, follows, stops on SIGINT without touching the app"
+echo "OK: pm3 logs tails, follows, stops on SIGINT without touching the app, and uses PM2's file names"

@@ -688,7 +688,7 @@ and `--help` / `--version` — exit `0`.
 ├── pm3.log            # daemon's own stdout/stderr
 └── logs/
     ├── <name>-out.log
-    ├── <name>-err.log
+    ├── <name>-error.log
     └── <name>-out__<stamp>.log[.gz]
 ```
 
@@ -1206,6 +1206,13 @@ When both day-of-month and day-of-week are restricted, the schedule fires if
   `restart` landing inside it would find no process handle and a zero start time, signal
   nothing, and spawn a second supervisor. The recorded-pid fallback in `stop_managed` is
   what covers it. Measured, it does.
+- **The default log file names are PM2's.** Measured, `pm2 logs` prints
+  `~/.pm2/logs/<name>-out.log` and `~/.pm2/logs/<name>-error.log`; pm3 wrote
+  `<name>-err.log`. Nothing failed: a script or a log shipper following PM2's name watched a
+  file nothing wrote, while pm3 created a second, empty one. The default is now
+  `<name>-error.log`. A record in `dump.json` keeps the path it was started with, so apps
+  already running are untouched — the name applies to the next start — and an explicit
+  `--err-file` still wins. `scripts/test-logs-tail.sh` asserts both names.
 - **`--json` prints JSON, and nothing else on stdout.** Measured, `pm3 config apps --json` with
   no config file printed a prose sentence on **stdout** and exited 0 — `… --json | jq` failed to
   parse something pm3 had called success, and a script could not tell "no config file" from

@@ -92,7 +92,7 @@ for path in \
   "$PM3_HOME/pm3.log:600" \
   "$PM3_HOME/logs:700" \
   "$PM3_HOME/logs/s1-out.log:600" \
-  "$PM3_HOME/logs/s1-err.log:600"; do
+  "$PM3_HOME/logs/s1-error.log:600"; do
   name=${path%:*}
   want=${path##*:}
   [ -e "$name" ] || fail "missing ${name#"$PM3_HOME"/}"

@@ -175,8 +175,15 @@ pub fn display_name(name : String) -> String {
 
 ///|
 /// Default log path for a stream (`out` or `err`) of an application.
+///
+/// The file names are PM2's, measured: `<name>-out.log` and `<name>-error.log` — `pm2 logs`
+/// prints the second, and pm3 used to write `<name>-err.log`. A script or a log shipper that
+/// follows PM2's name then watched a file nothing wrote while pm3 created a second, empty one,
+/// and nothing said so. A record in a dump keeps whatever path it was started with, so an
+/// existing app is unaffected; the name applies to apps started from here on.
 pub fn default_log_path(name : String, stream : String) -> String {
-  path_join(pm3_log_dir(), "\{name}-\{stream}.log")
+  let suffix = if stream == "err" { "error" } else { stream }
+  path_join(pm3_log_dir(), "\{name}-\{suffix}.log")
 }
 
 ///|
