@@ -974,9 +974,12 @@ When both day-of-month and day-of-week are restricted, the schedule fires if
   same case the daemon knew: a deleted *interpreter* printed `could not resolve via-interp:
   Interpreter … is NOT AVAILABLE in PATH` and still exited 0.
 
-  PM2 7.1.3 measured the same way is worse, not better: exit 0, `Process … restored`, and the
-  app listed **`online` with `pid N/A`** — a record saying that a process which does not exist
-  is running. So this is not a case of matching the model.
+  PM2 7.1.3 measured the same way is worse, not better: `pm2 resurrect` exits **0**, prints
+  `Process … restored`, and the app is listed `online` **with a pid** for about a second —
+  sampled twice, the pid changed each time (`639491`, then `639573`) because each was already
+  dead — before it settles to `errored` with no pid. A record claiming a process that does not
+  exist is running, and an exit code saying it worked. So this is not a case of matching the
+  model.
 
   Now `resolve_start_spec` also checks that the script resolves — a persisted record keeps the
   interpreter it was started with, so the old code only ever asked `which bash` and never
@@ -997,11 +1000,12 @@ When both day-of-month and day-of-week are restricted, the schedule fires if
   daemon owning twenty live apps**, 4 of 4 trials: the `restart all` client found no daemon,
   spawned one, and restarted the list `kill` keeps.
 
-  PM2 7.1.3 measured the same way: the restart exits **1**, the kill 0, and 0 apps are left —
-  because `pm2 kill` wipes the list, so its restart has nothing to start. (`pm2 ping`
-  afterwards prints `Spawning PM2 daemon with pm2_home=…`: it spawns one too.) pm3 keeps the
-  list on purpose, because `resurrect` brings it back, so "the restart won" is the later
-  client speaking rather than a leftover the kill missed.
+  PM2 7.1.3 measured the same way: the restart exits **1**, the kill 0, and 0 apps are left.
+  (`pm2 ping` afterwards prints `Spawning PM2 daemon with pm2_home=…`: it spawns one too.) The
+  reason it has nothing to start is that this run never saved — PM2 writes the list only on
+  `pm2 save`; measured separately, with a save, `pm2 kill` then `pm2 resurrect` restores 3 of
+  3. pm3 writes it on every change, so "the restart won" is the later client speaking rather
+  than a leftover the kill missed.
 
   What the check asks, whatever order the two commands landed in:
 
@@ -1298,6 +1302,10 @@ inherit the permissions of the machine it came from. An app's stdout is where a
 startup banner prints its connection string; `dump.json` carries each app's `env`
 verbatim. Measured before this rule: `dump.json` `0644` with `DB_PASSWORD` in it,
 `logs/*.log` `0644`, `logs/` `0755`, `pm3.log` `0644`.
+
+PM2 7.1.3 measured on the same machine with the same umask (`0022`) is the laxer set:
+`PM2_HOME` `0755`, `logs/` `0755`, `logs/<name>-out.log` and `<name>-error.log` `0644`. That is
+deliberately not copied — see [Where pm3 differs from PM2 on purpose](#where-pm3-differs-from-pm2-on-purpose).
 
 Each file has a different job, so each one is written a different way. They are
 listed together — and in `daemon/statefs.mbt`, next to the code that writes them
@@ -1708,6 +1716,22 @@ Nothing here is refused for the directory's mode alone. The two refusals exist b
 contents are judged; the last row exists so an operator can see the state without it costing a
 running service.
 
+## Where pm3 differs from PM2 on purpose
+
+Every difference here was measured against PM2 7.1.3 first, and each one is a case where copying
+the behaviour would hide something or lose something. Everything not in this table is meant to
+match, and a difference found outside it is a bug.
+
+| what | PM2 7.1.3, measured | pm3 | why |
+| --- | --- | --- | --- |
+| state dir, `logs/` and log files | `0755`, `0755`, `0644` | `0700`, `0700`, `0600` | an app's stdout is where a startup banner prints its connection string, and `dump.json` carries `env` verbatim. Measured before the rule: `DB_PASSWORD` in a `0644` dump, `0644` logs |
+| when the process list is written | only on `pm2 save`. Measured with 3 apps: after `save`, `kill` leaves `dump.pm2` and `resurrect` restores **3 / 3**; without ever saving, there is no dump and `resurrect` restores **0** | the dump is written on every state change, so `kill` then `resurrect` restores what ran without a `save` (`pm3 save` exists for symmetry) | a `kill` that silently forgets the list is a recovery path that only works if someone remembered to run a second command earlier |
+| a leak that a kill should not leave | no token to leak | `pm3 kill` keeps `daemon.token` (the next daemon adopts it); `pm3 update` is what invalidates it | adoption lets `doctor --fix` restart the daemon without locking every client out. Documented in Limitations: a leaked token survives `kill` **and** a reboot, so rotate it with `pm3 update` |
+| the "I started a daemon" notice | stdout — which corrupts machine output: `pm2 jlist` with no daemon does not parse as JSON | stderr | `pm3 list --json` stays JSON while a person still sees the daemon appear |
+| a partial `resurrect` | measured, one of two scripts deleted before `pm2 resurrect`: exit **0**, the app left `Process … restored`, and it ends `errored` with `pid 0` | exit 1, the app is named, and nothing claims it started | a script that does `pm2 resurrect && …` goes on as if the list were back; the exit code is the only part a script reads |
+| targets on `describe` / `logs` / `flush` | the second name is silently dropped (`pm2 describe a b` describes `a`, exit 0) | every name is a target; a name that matches nothing is exit 1 | answering a smaller question than the one asked, silently |
+| stopping many apps | `pm2 stop all` over 10 apps that ignore `SIGINT`: **17 380ms**, one grace after another | 20 apps in 1996ms: one shared grace period, escalating together | same end state, and the difference is only how long the operator waits. `scripts/test-halt-budget.sh` holds it |
+
 ## Limitations
 
 - Native (`--target native`) only: it needs POSIX process, signal and file
@@ -1727,14 +1751,19 @@ running service.
   and `pm3 save` exists for a script that wants the write to have happened *now*.
   Measured, 20 apps each with its own `env`: `pm3 kill` → dump present, `pm3
   resurrect` → **20 records, 20 online, 20 live, every app's `env` its own**.
-  PM2 7.1.3 the same way, 10 apps: with `pm2 save` first, `pm2 kill` leaves the
-  dump and `pm2 resurrect` brings back **10 / 10 / 10**; with **no** `pm2 save`,
-  `pm2 kill` deletes `dump.pm2` and `pm2 resurrect` leaves **0 records** — the
-  list is gone, and the apps with it.
-  So `pm3 kill && pm3 resurrect` restores what ran even when nothing saved it, and
-  `pm2 kill` is final unless you saved. That is a difference in what `kill` means,
-  not only in the file: a script that relies on `kill` clearing the list has to
-  `pm3 delete all` here. `scripts/test-many-apps.sh` pins the pm3 side.
+  PM2 7.1.3 the same way, 3 apps: with `pm2 save` first, `pm2 kill` leaves
+  `dump.pm2` in place and `pm2 resurrect` brings back **3 / 3**; with **no**
+  `pm2 save` there is no `dump.pm2` at all, and `pm2 resurrect` leaves **0
+  records** — measured. So the difference is not what `kill` does but when the
+  list is written: PM2 only on `pm2 save`, pm3 on every state change, which is why
+  `pm3 kill && pm3 resurrect` restores what ran without anyone saving first, and
+  why `pm3 kill` is not a way to clear the list (`pm3 delete all` is).
+  `scripts/test-many-apps.sh` pins the pm3 side.
+
+  An earlier version of this paragraph said `pm2 kill` *deletes* `dump.pm2`. That
+  was wrong: it was read off a run that had never saved, where the file was absent
+  before the kill too. The measurement above, with a save, is the one that answers
+  the question.
 - `compression_level` is refused rather than stored. The encoder in `moonbitlang/async/gzip`
   is a pure-MoonBit deflate with fixed parameters — there is no level to choose — and
   `pm2-logrotate` measured the same way has no such option either, always compressing at

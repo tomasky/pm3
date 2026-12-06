@@ -15,10 +15,11 @@
 #   what survives is sometimes nothing and sometimes **one new daemon owning twenty live
 #   apps**, because the `restart all` client found no daemon, spawned one, and restarted the
 #   list `kill` keeps. PM2 7.1.3 measured the same way answers exit 1 for the restart and
-#   0 for the kill and leaves 0 apps — `pm2 kill` wipes the list, so its restart has nothing
-#   to start (`pm2 ping` also spawns: `Spawning PM2 daemon with pm2_home=…`). pm3 keeps the
-#   list on purpose, because `resurrect` brings it back, so "the restart won" is a real
-#   outcome and not a leak.
+#   0 for the kill and leaves 0 apps — it had nothing to start because that run never saved
+#   (`pm2 save` is when PM2 writes the list; with a save, `pm2 kill` then `pm2 resurrect`
+#   restores all of them) — and `pm2 ping` also spawns: `Spawning PM2 daemon with
+#   pm2_home=…`. pm3 writes the list on every change, so "the restart won" is a real outcome
+#   and not a leak.
 #
 # So the check is not "nothing runs after kill" — a later client may legitimately start a
 # daemon. It is what is wrong whatever order the two commands landed in:
