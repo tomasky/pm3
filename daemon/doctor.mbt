@@ -239,13 +239,6 @@ fn short_size(bytes : Int64) -> String {
 }
 
 ///|
-/// `0600`, the mode the daemon creates and adopts a token with.
-fn private_mode() -> Int32 {
-  let mode : Int32 = 0o600
-  mode
-}
-
-///|
 /// What doctor says about the state directory when it exists and is writable.
 ///
 /// Writable is the same authority as replacing `daemon.token`, so a directory other users can
@@ -421,7 +414,7 @@ pub async fn run_checks(home : String, survivor : Int32?) -> Array[Check] {
       match
         (file_mode(@pm3.pm3_token_path()), file_uid(@pm3.pm3_token_path())) {
         (Some(mode), Some(uid)) =>
-          if mode != private_mode() {
+          if mode != token_mode() {
             {
               name: "daemon.token",
               state: Fail,

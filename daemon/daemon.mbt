@@ -733,10 +733,9 @@ async fn dispatch(
 ///|
 /// Why an existing token file must not be adopted, if it must not be.
 fn token_refusal(path : String) -> String? {
-  let private : Int32 = 0o600
   match (file_mode(path), file_uid(path)) {
     (Some(mode), Some(uid)) =>
-      if mode != private {
+      if mode != token_mode() {
         Some(
           "the token file is 0\{octal(mode)}, not 0600, so another local user may know it",
         )
@@ -759,6 +758,14 @@ fn token_refusal(path : String) -> String? {
 /// own, so the moment `pm3 doctor --fix` killed the one whose token won the
 /// race, the survivor answered no client — every command was refused by the
 /// daemon that was left.
+
+///|
+/// The mode a token file has to have to be adopted: `0600`, and the mode `pm3 update` writes it
+/// back with. One function because `doctor` asks the same question, and two literals drift.
+pub fn token_mode() -> Int32 {
+  let mode : Int32 = 0o600
+  mode
+}
 
 ///|
 /// Permission bits as octal, for a log line: `0700`, `0777`, `0644`.

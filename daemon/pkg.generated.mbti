@@ -156,6 +156,8 @@ pub async fn sweep_compress_temps(DaemonState) -> Unit
 
 pub fn symlink_uid(String) -> Int32?
 
+pub fn token_mode() -> Int32
+
 pub fn unlock_apps(Array[Managed]) -> Unit
 
 pub async fn wait_group_gone(@pm3.App, Int32) -> Bool
