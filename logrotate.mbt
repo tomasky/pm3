@@ -229,14 +229,15 @@ pub fn LogrotateConfig::set_field(
         }
         None => Err("compress must be true or false")
       }
+    // Refused, not stored. The encoder in `moonbitlang/async/gzip` is a pure-MoonBit deflate
+    // with fixed parameters: there is no level to choose, and the value was accepted, written
+    // into the config and printed by `pm3 logrotate` while nothing ever read it. `pm2-logrotate`
+    // has no such option either — it compresses at `zlib.Z_BEST_COMPRESSION` always. An option
+    // that cannot change anything is a defect in the interface, so it says so.
     "compression_level" =>
-      match parse_non_negative_int(value) {
-        Some(v) if v >= 1 && v <= 9 => {
-          self.compression_level = v
-          Ok(())
-        }
-        _ => Err("compression_level must be between 1 and 9")
-      }
+      Err(
+        "compression_level is not supported: pm3 compresses at gzip's best (level 9), the same fixed level pm2-logrotate uses; there is no other level to choose",
+      )
     "date_format" | "dateFormat" =>
       if value.length() == 0 {
         Err("date_format must not be empty")
@@ -303,7 +304,6 @@ pub fn LogrotateConfig::to_display(self : LogrotateConfig) -> String {
   buf.write_string("retain            = \{self.retain}\n")
   buf.write_string("max_age_days      = \{self.max_age_days}\n")
   buf.write_string("compress          = \{self.compress}\n")
-  buf.write_string("compression_level = \{self.compression_level}\n")
   buf.write_string("date_format       = \{self.date_format}\n")
   buf.write_string("worker_interval   = \{self.worker_interval}s\n")
   buf.write_string("rotate_interval   = \{self.rotate_interval}\n")

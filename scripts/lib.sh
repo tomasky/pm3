@@ -77,7 +77,10 @@ for entry in os.listdir("/proc"):
         continue
     if argv0.startswith("PM3 v") and argv0.endswith(suffix):
         pids.append(entry)
-print(" ".join(sorted(pids, key=int)))
+# Nothing to say prints nothing: an empty line here reads as one daemon to
+# `wc -l` and makes `[ -n "$(daemon_pids)" ]` true when the answer is none.
+if pids:
+    print(" ".join(sorted(pids, key=int)))
 PY
 }
 

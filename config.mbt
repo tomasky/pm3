@@ -306,6 +306,9 @@ fn read_logrotate(json : Json) -> LogrotateConfig raise ConfigError {
   apply_field(read_int_field(members, "max_age_days"), v => {
     config.max_age_days = v
   })
+  // Still read, so a file that carries it keeps loading — dropping it as an unknown key would
+  // reset the whole policy to defaults, which is worse than ignoring one line. `pm3 set` refuses
+  // the key and the daemon logs the ignored value at startup.
   if config.compression_level < 1 || config.compression_level > 9 {
     raise ConfigError("'compression_level' must be between 1 and 9")
   }
@@ -321,15 +324,32 @@ fn read_logrotate(json : Json) -> LogrotateConfig raise ConfigError {
 /// A missing file is not an error: pm3 falls back to the defaults and reports
 /// where the settings would be written.
 pub fn load_logrotate_config() -> (LogrotateConfig, ConfigSource) {
+  let (config, source, _) = load_logrotate_config_checked()
+  (config, source)
+}
+
+///|
+/// The rotation policy, the file it came from, and **why it was not used** when it was not.
+///
+/// A malformed `config.toml` used to fall back to the defaults in silence: measured, a file with
+/// `retain = "many"` and `max_size = 8K` left the daemon rotating with `retain = 30`, wrote
+/// nothing to its log, and `pm3 config` still named that file as the active one — and the next
+/// `pm3 set logrotate:…` rewrote it from the defaults, so the settings the user meant were gone.
+/// The third element is what lets a caller say so and lets `set` refuse to overwrite it.
+pub fn load_logrotate_config_checked() -> (
+  LogrotateConfig,
+  ConfigSource,
+  String?,
+) {
   match find_config_source() {
-    None => (default_logrotate_config(), default_config_source())
+    None => (default_logrotate_config(), default_config_source(), None)
     Some(source) =>
       match read_config_file(source.path) {
-        Err(_) => (default_logrotate_config(), source)
+        Err(message) => (default_logrotate_config(), source, Some(message))
         Ok(json) =>
           match logrotate_from_json(json) {
-            Ok(config) => (config, source)
-            Err(_) => (default_logrotate_config(), source)
+            Ok(config) => (config, source, None)
+            Err(message) => (default_logrotate_config(), source, Some(message))
           }
       }
   }
@@ -342,10 +362,6 @@ pub fn logrotate_to_json(config : LogrotateConfig) -> Json {
   body.set("max_size", Json::string(format_size_exact(config.max_size)))
   body.set("retain", Json::number(config.retain.to_double()))
   body.set("compress", Json::boolean(config.compress))
-  body.set(
-    "compression_level",
-    Json::number(config.compression_level.to_double()),
-  )
   body.set("date_format", Json::string(config.date_format))
   body.set("worker_interval", Json::number(config.worker_interval.to_double()))
   body.set("rotate_interval", Json::string(config.rotate_interval))
@@ -394,9 +410,6 @@ pub fn logrotate_to_toml(config : LogrotateConfig) -> String {
   )
   buf.write_string("retain = " + config.retain.to_string() + "\n")
   buf.write_string("compress = " + config.compress.to_string() + "\n")
-  buf.write_string(
-    "compression_level = " + config.compression_level.to_string() + "\n",
-  )
   buf.write_string("date_format = " + toml_string(config.date_format) + "\n")
   buf.write_string(
     "worker_interval = " + config.worker_interval.to_string() + "\n",

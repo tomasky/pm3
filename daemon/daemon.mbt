@@ -696,6 +696,16 @@ async fn dispatch(
       if request.args.length() < 2 {
         return @pm3.Response::failure("usage: set logrotate:<key> <value>")
       }
+      // Writing the policy back would render it from what this daemon parsed — the defaults, when
+      // the file did not parse — and the settings the user wrote would be replaced by them. That
+      // is a destructive way to paper over a broken file, so it is refused instead.
+      match state.config_error {
+        Some(message) =>
+          return @pm3.Response::failure(
+            "refusing to rewrite \{state.config_source.path}: it does not parse (\{message}); fix or remove it first, then set the policy",
+          )
+        None => ()
+      }
       match state.config.set_field(request.args[0], request.args[1]) {
         Ok(_) =>
           match @pm3.save_logrotate_config(state.config, state.config_source) {
@@ -1128,8 +1138,27 @@ pub async fn run_daemon() -> Unit {
   ensure_dirs()
   let exe = @fs.realpath("/proc/self/exe") catch { _ => "" }
   daemon_banner(exe)
-  let (config, config_source) = @pm3.load_logrotate_config()
+  let (config, config_source, config_error) = @pm3.load_logrotate_config_checked()
+  // A policy file that does not parse is not silently replaced by the defaults: measured, a broken
+  // `config.toml` left the daemon rotating with `retain = 30`, and the next `pm3 set` overwrote
+  // the file with those defaults — the settings the user meant were gone with nothing said.
+  match config_error {
+    Some(message) =>
+      daemon_log(
+        "ignoring \{config_source.path}: \{message}; using the default rotation policy, and `pm3 set logrotate:…` will refuse to overwrite it until it is fixed",
+      )
+    None => ()
+  }
+  // A file can still carry `compression_level`. It is not an unknown key (that would reset the
+  // whole policy to defaults) and it is not a setting either, so it is named once here: the
+  // value a user wrote is not in effect, and the encoder has no other level.
+  if config.compression_level != 9 {
+    daemon_log(
+      "compression_level = \{config.compression_level} in \{config_source.path} is ignored: pm3 compresses at gzip's best (level 9), the same fixed level pm2-logrotate uses",
+    )
+  }
   let state = DaemonState::new(config, config_source)
+  state.config_error = config_error
   // Looked for once, not per launch: a daemon that found `setsid` at boot and then
   // lost it would be deciding what a stop can reach from a fact that changed under
   // it. `pm3 doctor` reports the result, so the fallback is visible and not silent.

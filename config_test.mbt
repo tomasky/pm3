@@ -116,7 +116,6 @@ test "config round trip: toml" {
   ignore(original.set_field("min_size", "1000"))
   ignore(original.set_field("retain", "12"))
   ignore(original.set_field("compress", "true"))
-  ignore(original.set_field("compression_level", "9"))
   ignore(original.set_field("date_format", "YYYY-MM-DD"))
   ignore(original.set_field("worker_interval", "5"))
   ignore(original.set_field("rotate_interval", "0 3 * * *"))
@@ -148,5 +147,40 @@ test "config round trip: json" {
         Err(msg) => fail("reload: " + msg)
       }
     Err(msg) => fail("reparse: " + msg)
+  }
+}
+
+///|
+/// `compression_level` is refused, not stored: the encoder has one fixed level, and an option
+/// that cannot change anything is the interface lying. Measured before this, the setter answered
+/// `Ok`, `pm3 logrotate` printed the number back, and the `.gz` came out the same either way.
+test "compression_level is refused and not displayed" {
+  let config = @pm3.default_logrotate_config()
+  match config.set_field("compression_level", "5") {
+    Ok(_) => fail("compression_level was accepted: it does nothing")
+    Err(message) => {
+      assert_true(message.contains("not supported"))
+      assert_true(message.contains("level 9"))
+    }
+  }
+  let shown = config.to_display()
+  assert_false(shown.contains("compression_level"))
+  assert_true(shown.contains("compress"))
+}
+
+///|
+/// A file that still carries the key keeps loading. Dropping it as an unknown key would reset
+/// every other setting in the same file, which is worse than ignoring one line; the daemon logs
+/// the ignored value instead.
+test "a config file carrying compression_level still loads the rest" {
+  let text = "{\"logrotate\": {\"retain\": 7, \"compression_level\": 5}}"
+  match @pm3.parse_config_text(text, @pm3.Json) {
+    Ok(json) =>
+      match @pm3.logrotate_from_json(json) {
+        Ok(loaded) => assert_eq(loaded.retain, 7)
+        Err(message) =>
+          fail("a file with compression_level failed to load: " + message)
+      }
+    Err(message) => fail("parse: " + message)
   }
 }

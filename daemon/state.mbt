@@ -49,6 +49,10 @@ pub struct DaemonState {
   config : @pm3.LogrotateConfig
   /// The config file `pm3 set` writes back to, and its syntax.
   config_source : @pm3.ConfigSource
+  /// Why the policy file could not be read, when it could not — `None` when it loaded or when
+  /// there is no file. While this is set, `pm3 set logrotate:…` refuses to write the file back,
+  /// because the write would replace settings it could not parse with the defaults.
+  mut config_error : String?
   /// Log sinks keyed by absolute path.
   sinks : Map[String, LogSink]
   /// Rotated files waiting to be gzipped.
@@ -108,6 +112,7 @@ pub fn DaemonState::new(
     running: true,
     config,
     config_source,
+    config_error: None,
     sinks: Map([]),
     compress_queue: @aqueue.Queue::Queue(kind=@aqueue.Unbounded),
     port: 0,

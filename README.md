@@ -768,7 +768,7 @@ pm3 set logrotate:rotate_interval "0 3 * * *"
 | `retain` | `30` | Number of rotated files to keep per log |
 | `max_age_days` | `0` | Also delete rotated files older than this (`0` = off) |
 | `compress` | `false` | Gzip rotated files in the background |
-| `compression_level` | `9` | gzip level, 1–9 (validated and stored; the built-in encoder writes at a fixed level) |
+| `compression_level` | — | **refused.** The encoder has one fixed level (gzip's best, 9) and `pm2-logrotate` has no such option either, so the key is not a setting; `pm3 set logrotate:compression_level` says so instead of storing it |
 | `date_format` | `YYYY-MM-DD_HH-mm-ss` | Timestamp tokens used in rotated names |
 | `worker_interval` | `30` | Seconds between size/prune passes (min 1) |
 | `rotate_interval` | `0 0 * * *` | Cron expression that forces a rotation; 5 fields is the usual cron (minute hour dom month dow) and 6 adds seconds, so `0 * * * *` is hourly where `0 * * * * *` is every minute |
@@ -1687,8 +1687,21 @@ running service.
   `pm2 kill` is final unless you saved. That is a difference in what `kill` means,
   not only in the file: a script that relies on `kill` clearing the list has to
   `pm3 delete all` here. `scripts/test-many-apps.sh` pins the pm3 side.
-- `compression_level` is validated and stored but the built-in gzip encoder
-  writes at a fixed level, so the level only documents intent.
+- `compression_level` is refused rather than stored. The encoder in `moonbitlang/async/gzip`
+  is a pure-MoonBit deflate with fixed parameters — there is no level to choose — and
+  `pm2-logrotate` measured the same way has no such option either, always compressing at
+  `zlib.Z_BEST_COMPRESSION`. It used to be accepted, written into the config and printed by
+  `pm3 logrotate` while nothing read it, which is a defect in the interface rather than a
+  limitation: an option that cannot change anything. A policy file that still carries the key
+  keeps loading (dropping it as unknown would reset every other setting in the file), and the
+  daemon names the ignored value once on its log.
+- A policy file that does not parse is reported, not replaced. Measured, a `config.toml` with
+  `retain = "many"` and `max_size = 8K` left the daemon rotating with `retain = 30`, logged
+  nothing, and `pm3 config` printed the defaults under that file's own name; the next `pm3 set`
+  then rewrote the file from those defaults, so the settings the user meant were gone. Now the
+  daemon log, `pm3 logrotate`, `pm3 config` and `pm3 doctor` all name the parse error, and
+  `pm3 set logrotate:…` **refuses to rewrite** a file it could not parse until it is fixed.
+  `scripts/test-config-honesty.sh` holds both this and the refused key, including the repair.
 - A dump written by a newer pm3 is read for the fields this build knows and keeps
   the rest: a save writes its own fields back into the record it loaded, so a
   rollback does not lose the newer build's settings. What it cannot do is *use*

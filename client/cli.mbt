@@ -1036,6 +1036,16 @@ async fn cmd_logrotate(args : Array[String]) -> Unit {
     let config : @pm3.LogrotateConfig = @json.from_json(response.data) catch {
       _ => @pm3.default_logrotate_config()
     }
+    // Measured, a `config.toml` that does not parse left this printing the defaults with no sign
+    // that the file was skipped — the numbers looked like the user's own.
+    let (_, _, problem) = @pm3.load_logrotate_config_checked()
+    match problem {
+      Some(message) =>
+        @stdio.stderr.write(
+          "pm3: warning: \{@pm3.active_config_source().path} does not parse (\{message}); what follows is the default policy, not that file\n",
+        )
+      None => ()
+    }
     print_line(config.to_display())
     return
   }
@@ -1110,12 +1120,30 @@ async fn cmd_config(args : Array[String]) -> Unit {
   }
   let source = @pm3.active_config_source()
   print_line("config file: \{source.path}")
+  // `read_config_file` only checks the TOML/JSON *syntax*: `retain = "many"` parses as a string
+  // and fails later, when the value is applied. So the warning comes from the same checked load
+  // the daemon uses, not from this read.
+  let (_, _, problem) = @pm3.load_logrotate_config_checked()
+  match problem {
+    Some(message) =>
+      @stdio.stderr.write(
+        "pm3: warning: \{source.path} does not parse (\{message}); what follows is the default policy, not that file\n",
+      )
+    None => ()
+  }
   match @pm3.read_config_file(source.path) {
     Ok(json) => print_line(json.stringify(indent=2))
-    Err(_) =>
+    Err(message) => {
+      // Measured, a `config.toml` with `retain = "many"` left this printing the default policy
+      // under the file's own name, so the numbers read as the user's settings. What follows has
+      // to say it is not.
+      @stdio.stderr.write(
+        "pm3: warning: \{source.path} does not parse (\{message}); what follows is the default policy, not that file\n",
+      )
       print_line(
         @pm3.render_config(@pm3.default_logrotate_config(), source.format),
       )
+    }
   }
 }
 

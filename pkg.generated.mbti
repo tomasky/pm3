@@ -147,6 +147,8 @@ pub fn load_apps_from_file(String) -> Result[Array[App], String]
 
 pub fn load_logrotate_config() -> (LogrotateConfig, ConfigSource)
 
+pub fn load_logrotate_config_checked() -> (LogrotateConfig, ConfigSource, String?)
+
 pub fn logrotate_from_json(@json.Json) -> Result[LogrotateConfig, String]
 
 pub fn logrotate_to_json(LogrotateConfig) -> @json.Json

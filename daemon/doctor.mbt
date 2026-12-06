@@ -495,6 +495,21 @@ pub async fn run_checks(home : String, survivor : Int32?) -> Array[Check] {
         })
     }
   }
+  // The rotation policy file: a file that does not parse is replaced by the defaults in the
+  // daemon, so every number `pm3 logrotate` shows is one the user did not write. Nothing else
+  // reports it — measured, the daemon logged nothing and `pm3 set` overwrote the file.
+  let (_, policy_source, policy_problem) = @pm3.load_logrotate_config_checked()
+  match policy_problem {
+    Some(message) =>
+      checks.push({
+        name: "config",
+        state: Fail,
+        detail: clamp_detail(
+          "\{policy_source.path} does not parse (\{message}); the defaults are in effect and `pm3 set` refuses to rewrite it",
+        ),
+      })
+    None => ()
+  }
   // Where application logs are created; a missing one is created on demand.
   let log_dir = @pm3.pm3_log_dir()
   match dir_writable(log_dir) {

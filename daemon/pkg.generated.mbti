@@ -210,6 +210,7 @@ pub struct DaemonState {
   mut running : Bool
   config : @pm3.LogrotateConfig
   config_source : @pm3.ConfigSource
+  mut config_error : String?
   sinks : Map[String, LogSink]
   compress_queue : @aqueue.Queue[String]
   mut port : Int32
