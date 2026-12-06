@@ -7,7 +7,9 @@
 # another user had already created `0666` in a world-writable directory was appended to
 # unchanged, so the app's `SECRET_TOKEN=…` banner landed in a file every local user could read —
 # and `pm3 start` said nothing but `started b (pm_id 1)`. The path stays the user's decision, so
-# the answer says what it costs instead of taking the path over.
+# the daemon log says what it costs instead of taking the path over. Not the `pm3 start` output:
+# PM2 says nothing at all here, and a line in the answer becomes a nag for someone who set a log
+# path `0644` on purpose.
 #
 # Measured shapes and what each must say:
 #
@@ -67,7 +69,7 @@ msg=$(start_out "$work/shared/fresh.log" a)
 sleep 2
 [ "$(stat -c %a "$work/shared/fresh.log")" = "600" ] ||
   fail "a fresh --out-file was created $(stat -c %a "$work/shared/fresh.log"), not 0600"
-echo "$msg" | grep -q 'warning' && fail "a fresh 0600 path was warned about: $msg"
+echo "$msg" | grep -q 'warning' && fail "a fresh 0600 path produced a line in the start answer: $msg"
 echo "  fresh path: created 0600, no warning"
 
 # 2. This user's own file, 0644: warned, naming the mode.
@@ -76,9 +78,10 @@ sleep 1
 printf 'x\n' >"$work/mine.log"
 chmod 0644 "$work/mine.log"
 msg=$(start_out "$work/mine.log" b)
-echo "$msg" | grep -q '00644\|0644' || fail "a 0644 --out-file was not warned about: $msg"
-echo "$msg" | grep -q 'chmod 600' || fail "the warning does not say what to do: $msg"
-echo "  own 0644 file: warned, naming the mode and the remedy"
+echo "$msg" | grep -q 'warning' && fail "the start answer carries the warning: $msg"
+grep -q '00644\|0644' "$PM3_HOME/pm3.log" || fail "a 0644 --out-file was not recorded on the daemon log"
+grep -q 'chmod 600' "$PM3_HOME/pm3.log" || fail "the log does not say what to do"
+echo "  own 0644 file: recorded on the daemon log, naming the mode and the remedy"
 
 # 3. This user's own file, 0600: silent.
 "$PM3" kill >/dev/null 2>&1
@@ -86,7 +89,7 @@ sleep 1
 printf 'x\n' >"$work/quiet.log"
 chmod 0600 "$work/quiet.log"
 msg=$(start_out "$work/quiet.log" c)
-echo "$msg" | grep -q 'warning' && fail "a 0600 file this user owns was warned about: $msg"
+echo "$msg" | grep -q 'warning' && fail "a 0600 file this user owns produced a line in the start answer: $msg"
 echo "  own 0600 file: no warning"
 
 # 4. A file another uid pre-created: warned, naming the uid. Needs root and a second user.
@@ -97,8 +100,9 @@ if [ "$(id -u)" -eq 0 ] && [ -n "$(getent passwd daemon 2>/dev/null)" ]; then
   chown daemon:daemon "$work/shared/foreign.log"
   chmod 0666 "$work/shared/foreign.log"
   msg=$(start_out "$work/shared/foreign.log" d)
-  echo "$msg" | grep -q 'owned by uid' || fail "a file owned by another uid was not warned about: $msg"
-  echo "  file owned by another uid: warned, naming it"
+  echo "$msg" | grep -q 'warning' && fail "the start answer carries the warning: $msg"
+  grep -q 'owned by uid' "$PM3_HOME/pm3.log" || fail "a file owned by another uid was not recorded on the daemon log"
+  echo "  file owned by another uid: recorded on the daemon log, naming it"
 else
   echo "  SKIP: a file owned by another uid needs root and a second user"
 fi
@@ -116,8 +120,8 @@ msg=$(start_out "$work/own-link.log" e)
 sleep 2
 [ -L "$work/own-link.log" ] || fail "a symlink this user made was removed; it is their decision"
 grep -q 'SECRET_TOKEN' "$work/own-target.log" || fail "a symlink this user made was not followed"
-echo "$msg" | grep -q 'follows it' || fail "the answer does not say the user's link is followed: $msg"
-echo "  own symlink: kept and followed, and the answer says so"
+grep -q 'follows it' "$PM3_HOME/pm3.log" || fail "the daemon log does not say the user's link is followed"
+echo "  own symlink: kept and followed, and the daemon log says so"
 
 "$PM3" kill >/dev/null 2>&1
 sleep 1
@@ -132,12 +136,12 @@ if [ "$(id -u)" -eq 0 ] && [ -n "$(getent passwd daemon 2>/dev/null)" ]; then
   grep -q 'SECRET_TOKEN' "$work/foreign-target.log" &&
     fail "the app's output followed a symlink owned by another account"
   [ -L "$work/shared/planted.log" ] && fail "a symlink owned by another account was left in place"
-  echo "$msg" | grep -q 'owned by uid' || fail "the answer does not name the link's owner: $msg"
-  echo "  symlink owned by another account: removed, not followed, and named on start"
+  grep -q 'owned by uid' "$PM3_HOME/pm3.log" || fail "the daemon log does not name the link's owner"
+  echo "  symlink owned by another account: removed, not followed, and named on the daemon log"
 else
   echo "  SKIP: a symlink owned by another account needs root and a second user"
 fi
 
 "$PM3" kill >/dev/null 2>&1 || true
 sleep 1
-echo "OK: an --out-file that is not private is named on start, a private one is left quiet, and a link another account planted is not followed"
+echo "OK: an --out-file that is not private is recorded on the daemon log, the start answer stays quiet, and a link another account planted is not followed"

@@ -204,6 +204,11 @@ async fn handle_start(
       match resolve_start_spec(app) {
         Err(message) => @pm3.Response::failure(message)
         Ok(_) => {
+          // Reported on the daemon log and not in the answer. Measured, PM2 says nothing at all
+          // about an `out_file` that another account owns or that the world can read, and the
+          // first version of this put the line in `pm3 start`'s output — which turns into a nag
+          // for someone who set a log path `0644` on purpose. The finding is worth recording and
+          // not worth interrupting a start that worked; `pm3 doctor` reads the same modes.
           let warning = log_path_warnings(app)
           if warning.length() > 0 {
             daemon_log("App [\{name}] warning: \{warning}")
@@ -211,9 +216,7 @@ async fn handle_start(
           let managed = state.add(app)
           start_managed(group, state, managed)
           state.save()
-          @pm3.Response::success(
-            "started \{name} (pm_id \{managed.app.pm_id})\{warning}",
-          )
+          @pm3.Response::success("started \{name} (pm_id \{managed.app.pm_id})")
         }
       }
     }

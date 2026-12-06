@@ -1411,25 +1411,29 @@ A log path the user chose (`--out-file`, `--err-file`) is not one pm3 can promis
 about, and it says so when the promise would not hold. Measured, a file another user had already
 created `0666` in a world-writable directory was appended to **unchanged**, so the app's
 `SECRET_TOKEN=…` banner landed in a file every local user could read — and `pm3 start` said
-nothing but `started b (pm_id 1)`. Now the answer carries it:
+nothing but `started b (pm_id 1)`. The daemon log now records it, and the `pm3 start` answer
+stays as quiet as PM2's:
 
 ```
-started b (pm_id 0); warning: /tmp/…/app.log is owned by uid 1, not by this daemon's user,
-                     so another account controls this app's output
-started c (pm_id 2); warning: /tmp/…/mine.log is 00644, so this app's output is readable by
-                     other local users; chmod 600 it
+PM3 log: App [b] warning: /tmp/…/app.log is owned by uid 1, not by this daemon's user, so
+         another account controls this app's output
+PM3 log: App [c] warning: /tmp/…/mine.log is 00644, so this app's output is readable by other
+         local users; chmod 600 it
 ```
+
+The answer is where this started, and it was the wrong place: it turns into a nag for someone who
+set a log path `0644` on purpose, for a finding that does not break the start.
 
 A symlink on that path is split by who made it. Measured, with `--out-file` in a world-writable
 directory and a link planted by a second user, the app's output was appended into a root-owned
 file of the attacker's choosing while the answer only said the link would be followed
 (`TARGET-ORIGINAL` grew a line). A link **this user** made is their decision — `--out-file
 /var/log/current` is a real setup — so it is kept and following it is announced; a link owned by
-**another account** is removed before the log is opened, and the answer says so:
+**another account** is removed before the log is opened, and the daemon log says so:
 
 ```
-started a (pm_id 0); warning: …/app.log is a symlink owned by uid 1, not by this daemon's user;
-                     it is removed and the log is written in its place
+PM3 log: removed a symlink at …/app.log owned by uid 1, not by this daemon's user: a log opened
+         by path would follow it into a file another account chose
 ```
 
 The owner is read with `lstat`, not `stat`: the first version of this asked `file_uid`, which
