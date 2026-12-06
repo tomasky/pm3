@@ -120,6 +120,8 @@ pub async fn run_checks(String, Int32?) -> Array[Check]
 
 pub async fn run_compress_loop(DaemonState) -> Unit
 
+pub async fn run_cron_restart_loop(@async.TaskGroup[Unit], DaemonState) -> Unit
+
 pub async fn run_daemon() -> Unit
 
 pub async fn run_logrotate_loop(DaemonState) -> Unit

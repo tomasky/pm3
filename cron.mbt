@@ -292,3 +292,23 @@ pub fn next_cron_fire(
   }
   None
 }
+
+///|
+/// Why `value` cannot be a `cron_restart` pattern, or `None` when it can or is empty.
+///
+/// PM2 words the same mistake as `Cron pattern error: CronPattern: invalid configuration format
+/// ('not a cron'), exacly five or six space separated parts required.` — measured, `pm2 start x
+/// --cron-restart 'not a cron'` exits 1 and creates no record. A pattern that cannot fire is
+/// refused rather than stored, because a stored one would be a promise nothing keeps.
+pub fn cron_value_problem(value : String) -> String? {
+  if value.length() == 0 {
+    return None
+  }
+  match parse_cron(value) {
+    Some(_) => None
+    None =>
+      Some(
+        "Cron pattern error: '\{value}' is not a cron pattern (five space-separated fields, e.g. '0 3 * * *')",
+      )
+  }
+}

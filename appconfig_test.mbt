@@ -399,3 +399,25 @@ test "app config: namespace is read, PM2 style" {
   )
   assert_eq(inherited[0].app_namespace, "batch")
 }
+
+///|
+/// A config file that carries a bad `cron_restart` fails to load rather than storing a pattern
+/// that never fires; a good one loads and lands on the record. The file is written to a temp
+/// path because the loader takes a path, and its own JSON parsing is what the error comes from.
+test "cron_restart in a config file is checked" {
+  let bad = "{\"apps\": [{\"name\": \"a\", \"script\": \"a.sh\", \"cron_restart\": \"not a cron\"}]}"
+  let bad_json = @json.parse(bad) catch { _ => fail("invalid JSON") }
+  match @pm3.apps_from_json(bad_json, "/tmp") {
+    Ok(_) => fail("a config with 'not a cron' loaded")
+    Err(message) => assert_true(message.contains("Cron pattern error"))
+  }
+  let good = "{\"apps\": [{\"name\": \"a\", \"script\": \"a.sh\", \"cron_restart\": \"0 3 * * *\"}]}"
+  let good_json = @json.parse(good) catch { _ => fail("invalid JSON") }
+  match @pm3.apps_from_json(good_json, "/tmp") {
+    Ok(apps) => {
+      assert_eq(apps.length(), 1)
+      assert_eq(apps[0].cron_restart, "0 3 * * *")
+    }
+    Err(message) => fail("a valid cron_restart was refused: " + message)
+  }
+}

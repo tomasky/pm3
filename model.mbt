@@ -66,6 +66,10 @@ pub(all) struct App {
   mut kill_signal : String
   /// Exit codes that should *not* trigger an automatic restart.
   mut stop_exit_codes : Array[Int32]
+  /// PM2's `cron_restart`: a five-field cron pattern. The app is restarted in place when the
+  /// pattern matches — measured, PM2 7.1.3 changes the pid and increments `restart_time` at the
+  /// minute boundary while the record stays `online` under the same `pm_id`. Empty means never.
+  mut cron_restart : String
   // --- runtime state ---
   mut status : String
   /// The app's own version — the `version` of the nearest `package.json` at
@@ -263,6 +267,7 @@ pub fn App::new(name : String, script : String, args : Array[String]) -> App {
     kill_timeout: default_kill_timeout_ms,
     kill_signal: default_kill_signal(),
     stop_exit_codes: [],
+    cron_restart: "",
     status: status_stopped,
     version: "N/A",
     username: current_username(),

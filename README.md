@@ -22,8 +22,10 @@ pm3 stop worker
   binaries directly — with `--interpreter` and `--interpreter-args` to pin
   either. See [Interpreters](#interpreters).
 - **Crash recovery.** Automatic restarts with `min_uptime` / unstable-restart
-  tracking, restart budgets, restart delays, `stop_exit_codes` and
-  `max_memory_restart`.
+  tracking, restart budgets, restart delays, `stop_exit_codes`,
+  `max_memory_restart` and `--cron-restart` (a five-field pattern that restarts
+  the app in place at that time, measured against PM2 7.1.3: the pid changes,
+  `restarts` grows, the record stays `online` under the same `pm_id`).
 - **PM2's look.** `list`, `describe` and `logs` use PM2's colors, table
   borders, log prefixes and `--help` layout, so the two tools read the same —
   see [Terminal colors](#terminal-colors).
@@ -123,6 +125,7 @@ The suites, by what they hold:
 | one daemon, one start | `concurrent-start`, `start-window`, `silent-daemon`, `control-lockout`, `connection-flood` |
 | lifecycle under load | `concurrent-lifecycle`, `internal-restart-race`, `kill-under-load`, `restart-storm`, `stop-idempotent`, `stop-exit-codes`, `halt-budget` |
 | the daemon's bookkeeping | `orphan-reaping`, `doctor-orphan`, `daemonizing-app`, `resurrect-missing`, `update-partial` |
+| supervision settings | `cron-restart`, `memory-restart`, `memory-budget`, `start-window` |
 | the state directory | `state-permissions`, `state-dir-security`, `doctor-permissions`, `token-lifetime`, `dump-atomic`, `dump-forward-compat` |
 | the process list | `many-apps`, `long-names`, `memory-restart`, `memory-budget` |
 | logs | `logs-tail`, `cron-rotate`, `compress-atomicity`, `disk-full`, `out-file-warnings` |
@@ -306,6 +309,7 @@ Every `start` option has a config key of the same name:
 | `max_memory_restart` | size (`"200M"`, `"1G"`, or bytes) |
 | `kill_signal` | string |
 | `stop_exit_codes` | array of integers |
+| `cron_restart` | string, a five-field cron pattern (`"0 3 * * *"`); a pattern that cannot fire is an error here and at `--cron-restart`, the way `pm2 start` refuses it |
 | `merge_logs` | bool |
 | `out_log`, `err_log` | string |
 | `log_date_format` | string |
@@ -612,6 +616,7 @@ resurrected 1 process(es)
 | `--kill-timeout <ms>` | Grace period before `SIGKILL` |
 | `--kill-signal <signal>` | Graceful signal (default `SIGINT`) |
 | `--stop-exit-codes <a,b>` | Exit codes that should not trigger a restart |
+| `--cron-restart <pattern>` | Restart the app in place when this five-field cron pattern matches (`'0 3 * * *'`) |
 | `--time` | Prefix every log line with PM2's default `YYYY-MM-DDTHH:mm:ss` timestamp |
 | `--log-date-format <fmt>` | Custom `moment`-style timestamp prefix for log lines (wins over `--time`) |
 | `-e`, `--env KEY=VALUE` | Set an environment variable (repeatable) |

@@ -410,3 +410,75 @@ pub async fn run_monitor_loop(
     }
   }
 }
+
+///|
+/// `cron_restart`: restart an app in place when its pattern matches.
+///
+/// Measured on PM2 7.1.3 with `--cron-restart '*/1 * * * *'`: at the minute boundary the pid
+/// changes, `restart_time` goes 0 → 1 → 2, the record stays `online` under the same `pm_id`, and
+/// an invalid pattern makes `pm2 start` exit 1 without creating a record. This is the same
+/// restart a person asks for — same stop with `kill_timeout`, same counter — because a restart
+/// is a restart whichever clock asked for it.
+///
+/// The pattern is evaluated once a second against the same local-time offset rotation uses, and
+/// the next fire time is remembered per app so the tick that follows a restart does not fire
+/// again for the same minute.
+pub async fn run_cron_restart_loop(
+  group : @async.TaskGroup[Unit],
+  state : DaemonState,
+) -> Unit {
+  // pm_id -> (the pattern it was computed from, the next fire time in epoch seconds; -1 when
+  // nothing is scheduled). Keyed by id because that is what survives an app being restarted.
+  let next : Map[Int32, (String, Int64)] = Map([])
+  while state.running {
+    @async.sleep(1000)
+    if !state.running {
+      break
+    }
+    let now = @async.now() / 1000L
+    let offset = resolve_tz_offset(state.config.tz, now)
+    for _, managed in state.ordered() {
+      let id = managed.app.pm_id
+      let expr = managed.app.cron_restart
+      // An app that is stopped, or that asked for no pattern, has nothing scheduled. Leaving a
+      // stale time behind would fire the moment it came back, which is not what the pattern says.
+      if expr.length() == 0 || !managed.app.is_online() {
+        next.remove(id)
+        continue
+      }
+      let scheduled = match next.get(id) {
+        Some((cached, _)) if cached != expr => None
+        Some((cached, at)) => Some((cached, at))
+        None => None
+      }
+      let at = match scheduled {
+        Some((_, at)) => at
+        None => {
+          let at = match @pm3.parse_cron(expr) {
+            Some(spec) =>
+              match @pm3.next_cron_fire(spec, now, offset) {
+                Some(t) => t
+                None => -1L
+              }
+            None => -1L
+          }
+          next.set(id, (expr, at))
+          at
+        }
+      }
+      if at > 0L && now >= at {
+        // The same door as a manual restart, including the per-app lock: a cron restart racing a
+        // `pm3 restart` is two restarts of one app, which is the case the lock exists for.
+        let apps : Array[Managed] = [managed]
+        lock_apps(apps)
+        restart_managed(group, state, managed)
+        unlock_apps(apps)
+        state.save()
+        next.set(id, (expr, -1L))
+        daemon_log(
+          "App [\{managed.app.name}:\{id}] restarted by cron_restart '\{expr}'",
+        )
+      }
+    }
+  }
+}

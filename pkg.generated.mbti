@@ -75,6 +75,8 @@ pub fn config_format_of(String) -> ConfigFormat?
 
 pub fn cron_matches(CronSpec, Int64) -> Bool
 
+pub fn cron_value_problem(String) -> String?
+
 pub fn current_username() -> String
 
 pub fn daemon_process_title() -> String
@@ -323,6 +325,7 @@ pub(all) struct App {
   mut kill_timeout : Int32
   mut kill_signal : String
   mut stop_exit_codes : Array[Int32]
+  mut cron_restart : String
   mut status : String
   mut version : String
   mut username : String

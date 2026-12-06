@@ -43,9 +43,9 @@
 pub fn app_field_names() -> Array[String] {
   [
     "name", "script", "args", "namespace", "interpreter", "exec_interpreter", "interpreter_args",
-    "interpreterArgs", "node_args", "cwd", "env", "autorestart", "max_restarts",
-    "restart_delay", "min_uptime", "max_memory_restart", "kill_timeout", "kill_signal",
-    "stop_exit_codes", "merge_logs", "out_log", "err_log", "log_date_format",
+    "interpreterArgs", "node_args", "cwd", "env", "autorestart", "cron_restart",
+    "max_restarts", "restart_delay", "min_uptime", "max_memory_restart", "kill_timeout",
+    "kill_signal", "stop_exit_codes", "merge_logs", "out_log", "err_log", "log_date_format",
   ]
 }
 
@@ -271,6 +271,19 @@ fn app_from_table(
     }
   })
   apply_field(read_bool_field(members, "autorestart"), v => app.autorestart = v)
+  // Refused when it cannot fire, so a file cannot ask for a restart that never comes. PM2 does
+  // the same at `start` time; here the record is what a file describes, so the error names the
+  // key instead of the app. Written out rather than through `apply_field`, whose closure cannot
+  // raise.
+  match read_text_field(members, "cron_restart") {
+    Err(message) => raise ConfigError(message)
+    Ok(Some(value)) =>
+      match cron_value_problem(value) {
+        Some(problem) => raise ConfigError(problem)
+        None => app.cron_restart = value
+      }
+    Ok(None) => ()
+  }
   apply_field(read_int_field(members, "max_restarts"), v => app.max_restarts = v)
   apply_field(read_int_field(members, "restart_delay"), v => {
     app.restart_delay = v
@@ -378,6 +391,15 @@ fn read_app_defaults(members : Map[String, Json]) -> App raise ConfigError {
     }
   })
   apply_field(read_bool_field(table, "autorestart"), v => app.autorestart = v)
+  match read_text_field(table, "cron_restart") {
+    Err(message) => raise ConfigError(message)
+    Ok(Some(value)) =>
+      match cron_value_problem(value) {
+        Some(problem) => raise ConfigError(problem)
+        None => app.cron_restart = value
+      }
+    Ok(None) => ()
+  }
   apply_field(read_int_field(table, "max_restarts"), v => app.max_restarts = v)
   apply_field(read_int_field(table, "restart_delay"), v => app.restart_delay = v)
   apply_field(read_int_field(table, "min_uptime"), v => app.min_uptime = v)

@@ -39,8 +39,9 @@ fn opt_size(value : String, fallback : Int64) -> Int64 {
 }
 
 ///|
-/// Apply the `opts` of a `start` request to an app record.
-fn apply_start_opts(app : @pm3.App, opts : Map[String, String]) -> Unit {
+/// Apply the `opts` of a `start` request to an app record. Returns why an option could not be
+/// applied, when one could not.
+fn apply_start_opts(app : @pm3.App, opts : Map[String, String]) -> String? {
   for key, value in opts {
     match key {
       "namespace" => app.app_namespace = value
@@ -68,6 +69,11 @@ fn apply_start_opts(app : @pm3.App, opts : Map[String, String]) -> Unit {
         }
         app.stop_exit_codes = codes
       }
+      "cron_restart" =>
+        match @pm3.cron_value_problem(value) {
+          Some(problem) => return Some(problem)
+          None => app.cron_restart = value
+        }
       "env_json" => {
         let env : Map[String, String] = @json.from_json(@json.parse(value)) catch {
           _ => Map([])
@@ -77,6 +83,7 @@ fn apply_start_opts(app : @pm3.App, opts : Map[String, String]) -> Unit {
       _ => ()
     }
   }
+  None
 }
 
 ///|
@@ -114,7 +121,10 @@ async fn start_existing(
   copy_launch_spec(candidate, managed.app)
   candidate.script = script
   candidate.args = args.copy()
-  apply_start_opts(candidate, request.opts)
+  match apply_start_opts(candidate, request.opts) {
+    Some(problem) => return @pm3.Response::failure(problem)
+    None => ()
+  }
   match resolve_start_spec(candidate) {
     Err(message) => return @pm3.Response::failure(message)
     Ok(_) => ()
@@ -200,7 +210,10 @@ async fn handle_start(
       )
     None => {
       let app = @pm3.App::new(name, script, process_args_of(request))
-      apply_start_opts(app, request.opts)
+      match apply_start_opts(app, request.opts) {
+        Some(problem) => return @pm3.Response::failure(problem)
+        None => ()
+      }
       match resolve_start_spec(app) {
         Err(message) => @pm3.Response::failure(message)
         Ok(_) => {
@@ -287,6 +300,7 @@ fn copy_launch_spec(dst : @pm3.App, src : @pm3.App) -> Unit {
   dst.merge_logs = src.merge_logs
   dst.log_date_format = src.log_date_format
   dst.autorestart = src.autorestart
+  dst.cron_restart = src.cron_restart
   dst.max_restarts = src.max_restarts
   dst.restart_delay = src.restart_delay
   dst.min_uptime = src.min_uptime
@@ -1256,6 +1270,11 @@ pub async fn run_daemon() -> Unit {
     group.spawn_bg(() => {
       worker_loop(state, "process monitoring", () => {
         run_monitor_loop(group, state)
+      })
+    })
+    group.spawn_bg(() => {
+      worker_loop(state, "cron restart", () => {
+        run_cron_restart_loop(group, state)
       })
     })
     group.spawn_bg(() => {

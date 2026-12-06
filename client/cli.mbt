@@ -251,6 +251,14 @@ async fn cmd_describe(args : Array[String]) -> Unit {
         },
       ),
       ("autorestart", app.autorestart.to_string()),
+      (
+        "cron restart",
+        if app.cron_restart.length() == 0 {
+          "<none>"
+        } else {
+          app.cron_restart
+        },
+      ),
       ("restarts", app.restarts.to_string()),
       ("unstable restarts", app.unstable_restarts.to_string()),
       ("max restarts", app.max_restarts.to_string()),
@@ -321,7 +329,7 @@ fn parse_start(args : Array[String]) -> Result[@pm3.Request, String] {
       "--name", "-n", "--namespace", "--interpreter", "-i", "--interpreter-args",
       "--node-args", "--cwd", "--out-file", "--err-file", "--log-date-format", "--max-restarts",
       "--restart-delay", "--min-uptime", "--max-memory-restart", "--kill-timeout",
-      "--kill-signal", "--stop-exit-codes", "--env", "-e",
+      "--cron-restart", "--kill-signal", "--stop-exit-codes", "--env", "-e",
     ]
     if needs_value.contains(arg) {
       if i + 1 >= args.length() {
@@ -343,6 +351,7 @@ fn parse_start(args : Array[String]) -> Result[@pm3.Request, String] {
         "--min-uptime" => request.opts.set("min_uptime", value)
         "--max-memory-restart" => request.opts.set("max_memory_restart", value)
         "--kill-timeout" => request.opts.set("kill_timeout", value)
+        "--cron-restart" => request.opts.set("cron_restart", value)
         "--kill-signal" => request.opts.set("kill_signal", value)
         "--stop-exit-codes" => request.opts.set("stop_exit_codes", value)
         "--env" | "-e" =>
@@ -1613,6 +1622,9 @@ async fn print_start_help() -> Unit {
     ("--time", "enable time logging"),
     ("--log-date-format <date format>", "add custom prefix timestamp to logs"),
     ("--no-autorestart", "do not restart the process when it exits"),
+    (
+      "--cron-restart", "restart the process in place when this cron pattern matches ('0 3 * * *')",
+    ),
     ("--max-restarts <n>", "restart budget (0 = unlimited)"),
     ("--restart-delay <ms>", "delay before each restart"),
     ("--min-uptime <ms>", "below this a restart counts as unstable"),
