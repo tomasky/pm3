@@ -240,20 +240,10 @@ fn log_path_warnings(app : @pm3.App) -> String {
     if path.length() == 0 || path.has_prefix(@pm3.pm3_log_dir()) {
       continue
     }
+    // A symlink is not this function's to report: `report_log_symlink` inspects the same path
+    // when the sink opens it, acts on it (removes one another account planted) and says so on
+    // the same log. Reporting it here as well wrote the same finding twice.
     if is_symlink(path) {
-      // Two symlinks, two outcomes: the user's own is followed (and says so), another account's
-      // is removed before the log is opened, because it is not the user's decision to make.
-      match symlink_uid(path) {
-        Some(uid) =>
-          if uid != effective_uid() {
-            problems.push(
-              "\{path} is a symlink owned by uid \{uid}, not by this daemon's user; it is removed and the log is written in its place",
-            )
-          } else {
-            problems.push("\{path} is a symlink, so the output follows it")
-          }
-        None => problems.push("\{path} is a symlink, so the output follows it")
-      }
       continue
     }
     match (file_uid(path), file_mode(path)) {
@@ -799,9 +789,19 @@ fn octal(mode : Int32) -> String {
 /// Readable-but-not-writable is not refused: the token file itself is `0600`, so a directory
 /// that others can list does not leak it, and refusing there would break a home under `/srv`
 /// with the usual `0755`.
+
+///|
+/// Whether other local users can write `mode` — the test that separates a directory someone can
+/// plant a file in from one they can only look at. Shared by the startup warning and `doctor` so
+/// the two cannot drift.
+pub fn others_can_write(mode : Int32) -> Bool {
+  let write_bits : Int32 = 0o022
+  (mode & write_bits) != 0
+}
+
+///|
 fn state_dir_reason(home : String, mode : Int32) -> String? {
-  let writable_by_others : Int32 = 0o022
-  if (mode & writable_by_others) != 0 {
+  if others_can_write(mode) {
     Some(
       "warning: the state directory \{home} is 0\{octal(mode)} and cannot be tightened to 0700, so another local user can replace files in it; the token and the dump are refused when they are not this user's, and `pm3 doctor` reports this directory",
     )

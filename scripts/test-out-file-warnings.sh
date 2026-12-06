@@ -120,7 +120,7 @@ msg=$(start_out "$work/own-link.log" e)
 sleep 2
 [ -L "$work/own-link.log" ] || fail "a symlink this user made was removed; it is their decision"
 grep -q 'SECRET_TOKEN' "$work/own-target.log" || fail "a symlink this user made was not followed"
-grep -q 'follows it' "$PM3_HOME/pm3.log" || fail "the daemon log does not say the user's link is followed"
+grep -q 'follows the link' "$PM3_HOME/pm3.log" || fail "the daemon log does not say the user's link is followed"
 echo "  own symlink: kept and followed, and the daemon log says so"
 
 "$PM3" kill >/dev/null 2>&1

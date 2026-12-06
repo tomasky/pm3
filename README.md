@@ -116,6 +116,21 @@ the orphan's processes, a flood of connections against the daemon's memory cap,
 and the state directory handing the token only to its owner, and an app that forks a
 worker and lets its root exit still being stopped by `pm3 stop`.
 
+The suites, by what they hold:
+
+| group | suites |
+| --- | --- |
+| one daemon, one start | `concurrent-start`, `start-window`, `silent-daemon`, `control-lockout`, `connection-flood` |
+| lifecycle under load | `concurrent-lifecycle`, `internal-restart-race`, `kill-under-load`, `restart-storm`, `stop-idempotent`, `stop-exit-codes`, `halt-budget` |
+| the daemon's bookkeeping | `orphan-reaping`, `doctor-orphan`, `daemonizing-app`, `resurrect-missing`, `update-partial` |
+| the state directory | `state-permissions`, `state-dir-security`, `doctor-permissions`, `token-lifetime`, `dump-atomic`, `dump-forward-compat` |
+| the process list | `many-apps`, `long-names`, `memory-restart`, `memory-budget` |
+| logs | `logs-tail`, `cron-rotate`, `compress-atomicity`, `disk-full`, `out-file-warnings` |
+
+Each script carries, at the top, the measurement that produced it and what each half of it is
+for — starting with the number that was wrong before the fix. A suite whose reason is not in
+its header is a suite nobody will dare change.
+
 They share `scripts/lib.sh`. Its `wait_until` is what keeps them honest: a fixed
 `sleep 1` after an action is wrong in both directions at once — too slow on an
 idle machine, a flake on a loaded one. Polling the condition at 50 ms also covers

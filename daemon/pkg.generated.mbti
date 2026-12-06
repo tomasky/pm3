@@ -52,6 +52,8 @@ pub async fn lock_apps(Array[Managed]) -> Unit
 
 pub fn merge_trees(Array[ProcStat], Array[ProcStat]) -> Array[ProcStat]
 
+pub fn others_can_write(Int32) -> Bool
+
 pub fn parse_fixed_tz(String) -> Int32?
 
 pub fn parse_proc_stat(String, Int32) -> ProcStat?

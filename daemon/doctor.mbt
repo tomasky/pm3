@@ -252,11 +252,10 @@ fn private_mode() -> Int32 {
 /// write is a failure rather than a note. Readable-but-not-writable is fine: the token file is
 /// `0600` and a `0755` home under `/srv` is normal.
 fn state_dir_check(home_dir : String) -> Check {
-  let writable_by_others : Int32 = 0o022
   match file_mode(home_dir) {
     None => { name: "state dir", state: Ok, detail: "writable", }
     Some(mode) =>
-      if (mode & writable_by_others) != 0 {
+      if others_can_write(mode) {
         {
           name: "state dir",
           state: Fail,
