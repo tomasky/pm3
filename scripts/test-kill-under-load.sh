@@ -200,7 +200,23 @@ done
 
 # 3. The apps are still desired online, so a resurrect after the storm brings back twenty —
 #    not nineteen, which is what a guard that writes `desired=stopped` on the way out costs.
-"$PM3" resurrect >/dev/null 2>&1 || fail "pm3 resurrect failed after the storm"
+# A daemon that `kill` has already begun tearing down can still accept a connection for a
+# moment; it now refuses with `the daemon is shutting down; nothing was done` rather than
+# counting work its halt guard then refuses to do (measured: that is how the first version of
+# this suite read `resurrected 20 process(es)` with 19 running). The answer says to run it
+# again, and running it again starts a fresh daemon and does the work, so that is what this
+# does — bounded, and it fails loudly if the refusal keeps coming.
+attempt=0
+while :; do
+  out=$("$PM3" resurrect 2>&1)
+  rc=$?
+  [ "$rc" -eq 0 ] && break
+  echo "$out" | grep -q 'shutting down' || fail "pm3 resurrect failed after the storm: $(echo "$out" | head -1)"
+  attempt=$((attempt + 1))
+  [ "$attempt" -le 5 ] || fail "the daemon kept refusing to resurrect: $(echo "$out" | head -1)"
+  sleep 0.2
+done
+[ "$attempt" -eq 0 ] || echo "  resurrect retried $attempt time(s): the daemon was shutting down and said so"
 wait_until 20000 settled || fail "resurrect after the storm did not settle"
 apps=$("$PM3" list --json 2>/dev/null | python3 -c 'import json,sys; print(len(json.load(sys.stdin)))')
 [ "$apps" = "20" ] || fail "resurrect brought back $apps of 20 apps after the storm"

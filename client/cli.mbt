@@ -206,7 +206,9 @@ async fn cmd_describe(args : Array[String]) -> Unit {
     print_error("pm3 describe: missing process name")
     return
   }
-  let request = @pm3.Request::with_args("describe", [args[0]])
+  // Every name is sent. Measured, this sent only the first, so `pm3 describe a b` described `a`
+  // and `pm3 describe a ghost` exited 0 with nothing said about `ghost`.
+  let request = @pm3.Request::with_args("describe", args)
   let response = call(request)
   if !response.ok {
     print_error("pm3: \{response.msg}")
@@ -742,13 +744,13 @@ fn sort_log_files(files : Array[LogFile]) -> Unit {
 /// view), then every app log by modification time.
 async fn collect_log_files(
   apps : Array[@pm3.App],
-  name : String,
+  has_target : Bool,
   use_out : Bool,
   use_err : Bool,
   raw : Bool,
 ) -> Array[LogFile] {
   let files : Array[LogFile] = []
-  if name.length() == 0 && !use_out && !use_err && !raw {
+  if !has_target && !use_out && !use_err && !raw {
     let path = @pm3.pm3_daemon_log_path()
     let exists = @fs.exists(path) catch { _ => false }
     if exists {
@@ -1019,7 +1021,7 @@ async fn follow_log_file(
 /// does by default. `--nostream` keeps just the tail, and `--timestamp`
 /// prefixes each streamed line with the current time in dim grey.
 async fn cmd_logs(args : Array[String]) -> Unit {
-  let mut name = ""
+  let names : Array[String] = []
   let mut lines = 15
   let mut follow = true
   let mut use_err = false
@@ -1059,10 +1061,12 @@ async fn cmd_logs(args : Array[String]) -> Unit {
         } else if arg.has_prefix("-") {
           print_error("pm3: unknown option \{arg}")
           return
-        } else if name.length() == 0 {
-          // PM2 takes a single process name or id here; extra words are
-          // ignored, so the first one wins.
-          name = arg
+        } else {
+          // Every name is a target. Measured, `pm2 logs a b` tails `a` and silently ignores
+          // `b`, which is the shape this audit keeps finding: the answer is about a smaller
+          // question than the one asked. Here both are tailed; a name that matches nothing is
+          // an error.
+          names.push(arg)
         }
     }
     i = i + 1
@@ -1071,25 +1075,37 @@ async fn cmd_logs(args : Array[String]) -> Unit {
     Some(apps) => apps
     None => return
   }
-  let is_all = name.length() == 0
+  let is_all = names.length() == 0
   let selected : Array[@pm3.App] = []
-  for app in apps {
-    let by_id = match @pm3.parse_non_negative_int(name) {
-      Some(id) => id == app.pm_id
-      None => false
+  let missing : Array[String] = []
+  for name in names {
+    let mut matched = false
+    for app in apps {
+      let by_id = match @pm3.parse_non_negative_int(name) {
+        Some(id) => id == app.pm_id
+        None => false
+      }
+      if app.name == name || by_id || app.app_namespace == name {
+        matched = true
+        if !selected.contains(app) {
+          selected.push(app)
+        }
+      }
     }
-    if is_all || app.name == name || by_id || app.app_namespace == name {
-      selected.push(app)
+    if !matched {
+      missing.push(name)
     }
   }
-  if !is_all && selected.length() == 0 {
-    print_error("pm3: no matching process")
+  if missing.length() > 0 {
+    print_error("pm3: no such process: \{missing.join(", ")}")
     return
   }
-  let files = collect_log_files(selected, name, use_out, use_err, raw)
+  let files = collect_log_files(selected, !is_all, use_out, use_err, raw)
   if lines > 0 {
-    let display_id = if is_all { "all" } else { name }
-    let plural = if is_all { "es" } else { "" }
+    // PM2's header names the target; with several it reads like `pm2 logs a b`'s line, one
+    // bracket per name, so the header says what is actually being tailed.
+    let display_id = if is_all { "all" } else { names.join(", ") }
+    let plural = if is_all || names.length() > 1 { "es" } else { "" }
     print_line(
       @pm3.bold_gray(
         "[TAILING] Tailing last \{lines} lines for [\{display_id}] process\{plural} (change the value with --lines option)",
@@ -1800,7 +1816,7 @@ pub async fn main_cli() -> Unit {
     "logs" | "log" => cmd_logs(rest)
     "flush" => {
       let request = if rest.length() > 0 {
-        @pm3.Request::with_args("flush", [rest[0]])
+        @pm3.Request::with_args("flush", rest)
       } else {
         @pm3.Request::new("flush")
       }

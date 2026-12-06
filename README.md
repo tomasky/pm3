@@ -126,6 +126,7 @@ The suites, by what they hold:
 | lifecycle under load | `concurrent-lifecycle`, `internal-restart-race`, `kill-under-load`, `restart-storm`, `stop-idempotent`, `stop-exit-codes`, `halt-budget` |
 | the daemon's bookkeeping | `orphan-reaping`, `doctor-orphan`, `daemonizing-app`, `resurrect-missing`, `update-partial` |
 | supervision settings | `cron-restart`, `lifecycle-options`, `memory-restart`, `memory-budget`, `start-window` |
+| more than one target | `multi-target` |
 | the state directory | `state-permissions`, `state-dir-security`, `doctor-permissions`, `token-lifetime`, `dump-atomic`, `dump-forward-compat` |
 | the process list | `many-apps`, `long-names`, `memory-restart`, `memory-budget` |
 | logs | `logs-tail`, `cron-rotate`, `compress-atomicity`, `disk-full`, `out-file-warnings` |
@@ -435,12 +436,12 @@ in the list, the way `pm2 start all` does.
 | `pm3 start <script> [options] [-- args...]` | Start and supervise a process |
 | `pm3 start [--config <file>]` | Start every app a config file declares |
 | `pm3 list` (aliases `ls`, `ps`, `status`) | Table of managed processes with PM2's columns, plus running/total counts and total CPU and memory |
-| `pm3 describe <name\|id>` (aliases `desc`, `info`, `show`) | Full configuration and runtime state |
+| `pm3 describe <name\|id>…` (aliases `desc`, `info`, `show`) | Full configuration and runtime state for every name given; a name that matches nothing is exit 1 and is named |
 | `pm3 stop [name\|id\|namespace\|all]` | Stop one process, a whole namespace, or all when `all` (or no name) is given |
 | `pm3 restart [targets…] [options]` | Restart one or more processes, a namespace, or all (resets the restart counter). Accepts `start`'s settings — `pm3 restart a --cron-restart '0 3 * * *'` changes the pattern, measured the way `pm2 restart` does — and refuses an option or a target it does not know instead of reporting success (both exit 1) |
 | `pm3 delete [name\|id\|namespace\|all]` (alias `del`) | Stop and remove processes; a namespace name removes all of its apps |
-| `pm3 logs [name\|id\|namespace] [--lines N] [--nostream] [--timestamp [fmt]] [--out] [--err] [--raw]` | Tail the logs, then stream new lines (PM2's behaviour); `--nostream` keeps the tail alone |
-| `pm3 flush [name]` | Truncate the live log(s) |
+| `pm3 logs [name\|id\|namespace]… [--lines N] [--nostream] [--timestamp [fmt]] [--out] [--err] [--raw]` | Tail one or more logs together, then stream new lines (PM2's behaviour); `--nostream` keeps the tail alone, and a name that matches nothing is exit 1 |
+| `pm3 flush [name\|id]…` | Truncate the live log(s) of every name given, or all of them; a miss is exit 1 after the work |
 | `pm3 reloadLogs` | Rotate every managed log now |
 | `pm3 logrotate` | Show the rotation policy |
 | `pm3 set logrotate:<key> <value>` | Change the rotation policy |
@@ -1204,6 +1205,15 @@ When both day-of-month and day-of-week are restricted, the schedule fires if
   `restart` landing inside it would find no process handle and a zero start time, signal
   nothing, and spawn a second supervisor. The recorded-pid fallback in `stop_managed` is
   what covers it. Measured, it does.
+- **An interrupted restart leaves the app desired.** `pm3 restart` is a stop and a start, and
+  its stop half used to write `desired_state = stopped` like `pm3 stop` does. Measured under the
+  kill/restart storm, a `kill` that landed after the batch stop and before the matching starts
+  left the last two records saying `desired = stopped`; the `resurrect` after the storm then
+  brought back **18 of 20**, and nothing named the two — the suite saw it as a 20-second timeout,
+  which is indistinguishable from slowness. A restart is not a decision to stop, so its stop now
+  keeps the app desired; `pm3 stop`'s stop still clears it (both are asserted in
+  `daemon/miss_wbtest.mbt`, and the storm suite went 6/6 after the fix where it had failed 1 run
+  in 3).
 - **The daemon reaps its own children.** Measured after the storm: zero zombies whose
   parent is the daemon. Zombies elsewhere in the container are pid 1's business — this
   box's pid 1 is `express-agent serve`, which does not reap, and 700 of them had piled

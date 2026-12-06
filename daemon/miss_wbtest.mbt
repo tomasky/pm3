@@ -30,6 +30,7 @@ test "a refused name says where the rest of it is" {
     last_cpu_ticks: 0L,
     last_cpu_at: 0L,
     lock: @async.Mutex::Mutex(),
+    restarting: false,
   }
   // `App::new` hands out `pm_id: -1`, so three apps built here share one key and a
   // `Map` keeps only the last — which made the "many matches" case below report one.
@@ -52,6 +53,7 @@ test "a refused name says where the rest of it is" {
     last_cpu_ticks: 0L,
     last_cpu_at: 0L,
     lock: @async.Mutex::Mutex(),
+    restarting: false,
   }
   let b : Managed = {
     app: @pm3.App::new("worker-extra", "/bin/sleep", []),
@@ -60,6 +62,7 @@ test "a refused name says where the rest of it is" {
     last_cpu_ticks: 0L,
     last_cpu_at: 0L,
     lock: @async.Mutex::Mutex(),
+    restarting: false,
   }
   a.app.pm_id = 1
   b.app.pm_id = 2
@@ -103,6 +106,7 @@ async test "a halted daemon starts nothing" {
     last_cpu_ticks: 0L,
     last_cpu_at: 0L,
     lock: @async.Mutex::Mutex(),
+    restarting: false,
   }
   state.apps.set(managed.app.pm_id, managed)
   state.running = false
@@ -113,4 +117,28 @@ async test "a halted daemon starts nothing" {
     assert_true(managed.task is None)
     assert_eq(managed.app.desired_state, @pm3.status_online)
   })
+}
+
+///|
+/// A restart's stop half keeps the app *desired* online.
+///
+/// Measured under the kill/restart storm: `restart all` stopped the batch, `kill` landed before
+/// the matching starts, and the last two records said `desired = stopped` — so the resurrect
+/// after the storm brought back 18 of 20 and named nothing (the suite's own oracle caught it as
+/// a timeout, which is indistinguishable from slowness). PM2 has no such field to copy; the rule
+/// is that an interrupted restart leaves the app desired, because that is what the user asked
+/// for. The same stop that backs `pm3 stop` still clears it — that is the control.
+async test "a restart's stop keeps the app desired online" {
+  let state = DaemonState::new(
+    @pm3.default_logrotate_config(),
+    @pm3.default_config_source(),
+  )
+  let managed = state.add(@pm3.App::new("a", "/bin/true", []))
+  managed.app.desired_state = @pm3.status_online
+  // `pm3 restart`'s stop:
+  ignore(begin_stop(state, managed, keep_desired=true))
+  assert_eq(managed.app.desired_state, "online")
+  // `pm3 stop`'s stop, the control:
+  ignore(begin_stop(state, managed))
+  assert_eq(managed.app.desired_state, "stopped")
 }

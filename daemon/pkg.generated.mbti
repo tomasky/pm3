@@ -12,7 +12,7 @@ import {
 }
 
 // Values
-pub async fn begin_stop(DaemonState, Managed) -> HaltPlan
+pub async fn begin_stop(DaemonState, Managed, keep_desired? : Bool) -> HaltPlan
 
 pub fn check_state_label(CheckState) -> String
 
@@ -150,7 +150,7 @@ pub async fn snapshot_tree(Int32) -> Array[ProcStat]?
 
 pub fn start_managed(@async.TaskGroup[Unit], DaemonState, Managed) -> Unit
 
-pub async fn stop_all_managed(DaemonState, Array[Managed]) -> Unit
+pub async fn stop_all_managed(DaemonState, Array[Managed], keep_desired? : Bool) -> Unit
 
 pub async fn stop_managed(DaemonState, Managed) -> Unit
 
@@ -277,6 +277,7 @@ pub struct Managed {
   mut last_cpu_ticks : Int64
   mut last_cpu_at : Int64
   lock : @async.Mutex
+  mut restarting : Bool
 }
 
 #derive(Eq, @debug.Debug)

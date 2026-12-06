@@ -392,23 +392,46 @@ async fn handle_start_apps(
 
 ///|
 /// Resolve an optional name argument to a list of managed apps.
-fn select_apps(state : DaemonState, request : @pm3.Request) -> Array[Managed] {
+fn select_apps(
+  state : DaemonState,
+  request : @pm3.Request,
+) -> (Array[Managed], Array[String]) {
   if request.args.length() == 0 {
-    return state.ordered()
+    return (state.ordered(), [])
   }
-  let name = request.args[0]
-  // A number is a pm_id, the way `pm2 describe <id>` reads it.
+  let apps : Array[Managed] = []
+  let seen : Array[Int32] = []
+  let missing : Array[String] = []
+  for name in request.args {
+    match app_target(state, name) {
+      Some(managed) =>
+        if !seen.contains(managed.app.pm_id) {
+          seen.push(managed.app.pm_id)
+          apps.push(managed)
+        }
+      None => missing.push(name)
+    }
+  }
+  (apps, missing)
+}
+
+///|
+/// `: a, b` for the targets that matched nothing, and nothing at all when every one did.
+fn missing_names_note(missing : Array[String]) -> String {
+  if missing.length() == 0 {
+    ""
+  } else {
+    ": " + missing.join(", ")
+  }
+}
+
+///|
+/// The app a `describe`/`flush` target names: a pm_id or a name. Unlike a lifecycle target there
+/// is no namespace case — PM2's `describe` and `flush` take processes.
+fn app_target(state : DaemonState, name : String) -> Managed? {
   match @pm3.parse_non_negative_int(name) {
-    Some(id) =>
-      match state.get(id) {
-        Some(managed) => return [managed]
-        None => ()
-      }
-    None => ()
-  }
-  match state.find_by_name(name) {
-    Some(managed) => [managed]
-    None => []
+    Some(id) => state.get(id)
+    None => state.find_by_name(name)
   }
 }
 
@@ -566,9 +589,20 @@ async fn dispatch(
       @pm3.Response::success_data("", @json.to_json(apps))
     }
     "describe" => {
-      let apps = select_apps(state, request)
+      // Every name is a target. Measured, `pm2 describe a b` describes `a` and silently drops
+      // `b`, and `pm2 describe a ghost` exits 0 with nothing said about `ghost` — the same shape
+      // `cmd_lifecycle` had. A read-only command that quietly answers a smaller question than the
+      // one asked is the thing this audit keeps finding, so a name that matches nothing is a
+      // failure here, and every name that does match is described.
+      let (apps, missing) = select_apps(state, request)
       if apps.length() == 0 {
-        @pm3.Response::failure("no such process" + miss_hint(state, request))
+        @pm3.Response::failure(
+          "no such process" +
+          missing_names_note(missing) +
+          miss_hint(state, request),
+        )
+      } else if missing.length() > 0 {
+        @pm3.Response::failure("no such process: " + missing.join(", "))
       } else {
         let records : Array[@pm3.App] = []
         for managed in apps {
@@ -693,9 +727,9 @@ async fn dispatch(
         }
         @pm3.Response::success("flushed all logs")
       } else {
-        let apps = select_apps(state, request)
+        let (apps, missing) = select_apps(state, request)
         if apps.length() == 0 {
-          @pm3.Response::failure("no such process")
+          @pm3.Response::failure("no such process: " + missing.join(", "))
         } else {
           for managed in apps {
             let app = managed.app
@@ -710,7 +744,15 @@ async fn dispatch(
               }
             }
           }
-          @pm3.Response::success("flushed \{apps.length()} process log(s)")
+          match missing.length() {
+            0 =>
+              @pm3.Response::success("flushed \{apps.length()} process log(s)")
+            _ =>
+              @pm3.Response::failure(
+                "flushed \{apps.length()} process log(s); no such process: " +
+                missing.join(", "),
+              )
+          }
         }
       }
     "reloadLogs" => {
@@ -766,7 +808,16 @@ async fn dispatch(
           app.pid = 0
           app.pid_start = 0L
           start_managed(group, state, managed)
-          started = started + 1
+          // Counted only if the start was actually scheduled. The halt guard inside
+          // `start_managed` leaves the record `stopped`, and measured, counting it anyway is
+          // exactly how `resurrected 20 process(es)` came back with nineteen running.
+          if managed.app.status == @pm3.status_launching {
+            started = started + 1
+          } else {
+            failures.push(
+              "\{app.name}: the daemon is shutting down, so it was not started",
+            )
+          }
         }
       }
       state.save()
@@ -1127,6 +1178,15 @@ async fn handle_connection(
       if !@pm3.token_matches(state.token, request.token) {
         refusal(
           "the request carried no matching token; read \{@pm3.pm3_token_path()} or restart the daemon",
+        )
+      } else if !state.running {
+        // `kill` flips `running` and the accept loop tears down within 200ms, but a client
+        // that connected in that window is still served. Measured under the kill/restart
+        // storm, that is how `resurrect` came back "resurrected 20 process(es)" with one app
+        // never started: the dying daemon counted the work and `start_managed`'s halt guard
+        // refused to do it. A daemon that is shutting down says so instead of answering.
+        refusal(
+          "the daemon is shutting down; nothing was done — run the command again, it will start a fresh daemon",
         )
       } else {
         // A failing request must answer with an error, not fail this task:

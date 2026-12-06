@@ -35,6 +35,17 @@ pub struct Managed {
   /// the lock in `pm_id` order, which is the order `DaemonState::ordered` already returns,
   /// so two batches cannot deadlock on each other.
   lock : @async.Mutex
+  /// This app is being stopped as the first half of a restart.
+  ///
+  /// A restart's stop keeps `desired_state = online` — an interrupted restart must leave the
+  /// app desired, or a `kill` landing between the stop and the start drops it from `resurrect`
+  /// (measured: 18 of 20 came back). But `desired_state` is also what tells the supervisor an
+  /// exit is the user's wish, so without this flag the supervisor restarts the app itself while
+  /// `restart_all_managed` is starting it too: measured, `restart all` over three apps took
+  /// 11 926ms and logged `process tree killed` three times, against 136ms before.
+  ///
+  /// Set by the restart's stop, cleared by every `start_managed`.
+  mut restarting : Bool
 }
 
 ///|
@@ -195,6 +206,7 @@ pub fn DaemonState::add(self : DaemonState, app : @pm3.App) -> Managed {
     task: None,
     last_cpu_ticks: 0L,
     last_cpu_at: 0L,
+    restarting: false,
     lock: @async.Mutex::Mutex(),
   }
   self.apps.set(id, managed)
@@ -318,6 +330,7 @@ pub async fn DaemonState::load(self : DaemonState) -> Unit {
       last_cpu_ticks: 0L,
       last_cpu_at: 0L,
       lock: @async.Mutex::Mutex(),
+      restarting: false,
     })
   }
 }

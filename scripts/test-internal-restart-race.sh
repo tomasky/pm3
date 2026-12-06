@@ -205,6 +205,11 @@ echo "  crash loop + 2 clients × 15 commands: peak children $peak"
 [ "${peak:-0}" -le 1 ] ||
   fail "$peak children of the daemon during the crash storm"
 check_table "after the crash-loop storm"
+# The two clients end on different commands — even and odd round counts — so whichever lands
+# last decides: this used to read `online` and fail, which is a state `restart` legitimately
+# leaves behind. The deterministic question is what a *stop* leaves: asked explicitly.
+"$PM3" stop cr >/dev/null 2>&1 || fail "pm3 stop cr failed after the crash-loop storm"
+wait_until 10000 status_is cr stopped || fail "cr is '$(field_of cr status)' after a stop"
 status=$(field_of cr status)
 case "$status" in
   stopped | errored) ;;

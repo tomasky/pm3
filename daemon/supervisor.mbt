@@ -158,7 +158,10 @@ async fn supervise(
       Some(m) => m
     }
     let app = managed.app
-    if app.wants_stop() {
+    // `restarting` is the restart's own stop: this supervisor is the one being replaced, so it
+    // neither relaunches the app nor touches `desired_state` — `restart_all_managed` starts the
+    // next one.
+    if app.wants_stop() || managed.restarting {
       break
     }
     let out_sink = state.sink_for(app.out_log)
@@ -211,11 +214,15 @@ async fn supervise(
       cancel_handler=@process.graceful_cancel(timeout=app.kill_timeout),
       no_wait=true,
     ) catch {
-      _ => {
+      e => {
         read_out.close()
         read_err.close()
-        // A launch that never got a process: the record is dead from birth,
-        // the way an app that execs-and-fails lands in PM2.
+        // A launch that never got a process: the record is dead from birth, the way an app
+        // that execs-and-fails lands in PM2. Measured under a loaded box, this is what a
+        // `resurrect` that reported twenty processes and left nineteen running looked like, and
+        // it left nothing in the log to say why — a fork that fails is worth a line even when
+        // the table already says `stopped`.
+        daemon_log("App [\{app.name}:\{app.pm_id}] could not be launched: \{e}")
         app.mark_exited(-1)
         break
       }
@@ -262,6 +269,11 @@ async fn supervise(
     app.mark_exited(code)
     managed.proc = None
     daemon_log(app_exit_line(app, code))
+    if managed.restarting {
+      // The stop half of a restart: the exit is not a crash, and the start that follows is not
+      // this supervisor's job.
+      break
+    }
     if app.should_restart(code) {
       app.record_restart()
       state.save()
@@ -307,9 +319,11 @@ pub fn start_managed(
   if !state.running {
     app.desired_state = @pm3.status_online
     app.status = @pm3.status_stopped
+    managed.restarting = false
     return
   }
   app.desired_state = @pm3.status_online
+  managed.restarting = false
   app.status = @pm3.status_launching
   let task = group.spawn(no_wait=true, () => {
     guarded("supervisor for \{app.name}", () => {
@@ -401,13 +415,24 @@ fn left_ms(deadline : Int64) -> Int32 {
 /// workers ignore `SIGINT` took 13 381ms that way, 1675ms per app in turn — while
 /// signalling all eight groups at once and waiting cost **276ms**. One app's stop is
 /// still `begin_stop` then `finish_stop` on its own deadline, unchanged.
-pub async fn begin_stop(state : DaemonState, managed : Managed) -> HaltPlan {
+pub async fn begin_stop(
+  state : DaemonState,
+  managed : Managed,
+  keep_desired~ : Bool = false,
+) -> HaltPlan {
   let app = managed.app
   let was_online = app.is_online()
   if was_online {
     daemon_log("Stopping app:\{app.name} id:\{app.pm_id}")
   }
-  app.desired_state = @pm3.status_stopped
+  // A stop that is the first half of a restart does not change what the user wants — see
+  // `restart_all_managed`. Writing `stopped` here for those is what let a `kill` landing between
+  // the stop and the start drop the apps it had not reached from `resurrect`.
+  if keep_desired {
+    managed.restarting = true
+  } else {
+    app.desired_state = @pm3.status_stopped
+  }
   if app.status == @pm3.status_online || app.status == @pm3.status_launching {
     app.status = @pm3.status_stopping
   }
@@ -641,10 +666,11 @@ pub async fn stop_managed(state : DaemonState, managed : Managed) -> Unit {
 pub async fn stop_all_managed(
   state : DaemonState,
   apps : Array[Managed],
+  keep_desired~ : Bool = false,
 ) -> Unit {
   let plans : Array[HaltPlan] = []
   for managed in apps {
-    plans.push(begin_stop(state, managed))
+    plans.push(begin_stop(state, managed, keep_desired~))
   }
   let mut budget = 0
   for managed in apps {
@@ -693,7 +719,13 @@ pub async fn restart_all_managed(
   state : DaemonState,
   apps : Array[Managed],
 ) -> Unit {
-  stop_all_managed(state, apps)
+  // The stop half of a restart keeps `desired_state = online`: a restart is not a decision to
+  // stop. Measured under a kill/restart storm, clearing it here lost apps — `kill` landed after
+  // the batch stop and before the matching start for the last two, their records said
+  // `desired = stopped`, and `resurrect` then brought back 18 of 20 with nothing naming the
+  // missing two. PM2's table has no such field, so there is nothing to copy: the answer is that
+  // an interrupted restart leaves the app desired, which is what the user asked for.
+  stop_all_managed(state, apps, keep_desired=true)
   for managed in apps {
     // A manual restart resets the restart budget, like PM2.
     managed.app.restarts = 0
