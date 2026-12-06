@@ -742,8 +742,9 @@ which happily matches unrelated files, and it assumes every log ends in `.log`.
   deliberately named `<base>__<something>.log` does match the pattern — the
   stamp is not required to be a date — so keep unrelated files out of the log
   directory.)
-- Gzip runs on a **background worker** with a configurable level, instead of
-  blocking the rotation path.
+- Gzip runs on a **background worker**, instead of blocking the rotation path. The encoder
+  has one level — gzip's best, which is what `pm2-logrotate` uses too — so there is nothing
+  to configure, and `compression_level` is refused rather than stored.
 - Retention is computed from **modification times**, and can additionally cap
   files by age.
 - An optional `min_size` prevents rotating near-empty logs.
@@ -917,78 +918,16 @@ for it.
 | `dump.json` | atomic, **one temp name per writer** | the process list, `env` included; its `memory`/`cpu` are the samples from the last save, not the live ones. This row said "atomic" while `save` still wrote in place with `O_TRUNC` — see below |
 | `logs/*.log` | append | the rotation policy's business |
 
-**The `dump.json` row was wrong for a while, and the measurement is the reason this
-table is worth having.** It said atomic; `save` wrote with `@fs.write_file(…
-create_mode=CreateOrTruncate)`, which truncates and then writes, and a reader landing in
-that window found nothing. Measured over 548 000 reads against a daemon saving on a
-restart loop:
+`dump.json` is the row that proves the table is worth having: it said "atomic" while `save`
+wrote in place with `O_TRUNC`, so the process list a `resurrect` reads was sometimes missing.
+Temp-and-rename was not enough either — two writers shared one temp name — so each writer gets
+its own. The reads, the failure rates, and the run that caught the second half are in
+[`dump.json is written atomically, and the lock is not`](docs/audit.md#dumpjson-is-written-atomically-and-the-lock-is-not).
 
-```
-511 278 parsed, 36 709 failed — every failure a 0-byte file (6.7%)
-```
-
-Temp-and-rename is the first half of the fix, and not the whole of it. The second
-measurement, after only that half:
-
-```
-439 949 parsed, 2 121 failed — still 0-byte (0.4%)
-```
-
-because `dump.json` has more than one writer in the same daemon (`stop_managed`,
-`supervise`, the monitor), every write is a set of awaits, and both writers used the same
-`dump.json.tmp`: one truncated the file the other was about to rename, and the rename
-published the empty temp. Each writer now gets `dump.json.tmp.<pid>.<seq>`. Measured
-after both halves: 531 553 reads, **0 unreadable, 0 short, no temp left behind**.
-
-A parse check alone would not have caught the second half — a *short but valid* list
-parses fine and has lost an app, which is the state a `resurrect` reads. So
-`scripts/test-dump-atomic.sh` checks both, and against the pre-fix binary it reports
-43 520 unreadable reads.
-
-And it is not a test-only concern: the client reads the same file (`dump_apps` in
-`client/ipc.mbt`) to budget a `stop`, so a client in the empty window budgets the 5s
-default instead of the sum of the graces.
-
-`daemon.lock` is the one file here that is deliberately not atomic. What is
-judged instead is its content: the gap between `CreateNew` and the write of the
-pid is empty-file time, and an empty lock is judged by the age of the file — the
-age is a fact about the lock, while a retry count is a guess about how long
-another process needs to perform one write.
-
-The lock is not the whole defence, which took a batch run to show. The daemon
-renames itself for `ps` before it publishes `daemon.port` — a title has to be set
-before anything can look for the process — and for that stretch
-`daemon_already_running` answers "no daemon", because it asks the socket and
-nothing else. A client running in that window spawned a second daemon for a home
-that already had one, measured ten starts in ten:
-
-    run  1: daemons=2   …   run 10: daemons=2
-
-Neither daemon is harmless about it: both hold the home, the loser never publishes
-a port, and nothing can list or stop it. It is the orphan `pm3 doctor --fix` exists
-to clean up, created by the supervisor itself — and it surfaced as
-`test-doctor-orphan.sh` finding three daemons where it had started two.
-
-The answer is `find_daemons`: under the start lock, a daemon *process* for this
-home means wait for its port, not spawn a second one, because reading `/proc` asks
-the process and does not go quiet while a daemon loads its dump. A daemon that
-never publishes is reported rather than raced — spawning cannot help if the first
-one is wedged, and it is what makes the orphan.
-
-## Environment variables
-
-| Variable | Meaning |
-| --- | --- |
-| `PM3_HOME` | State directory (default `$HOME/.pm3`) |
-| `PM3_LOG_DATE_FORMAT` | Date format for `pm3.log` line prefixes (default `YYYY-MM-DDTHH:mm:ss`; empty disables the prefix) |
-| `PM2_LOG_DATE_FORMAT` | Fallback for `PM3_LOG_DATE_FORMAT`, so a PM2 environment keeps its format |
-| `PM2_KILL_SIGNAL` | Default graceful-stop signal (default `SIGINT`), PM2's variable |
-| `PM3_DAEMON_TITLE` | `ps` title for the daemon (default `PM3 v<version>: God Daemon (<PM3_HOME>)`) |
-| `PM2_DAEMON_TITLE` | Fallback for `PM3_DAEMON_TITLE`, PM2's variable |
-
-The launcher and installer add their own variables (`PM3_BINARY`,
-`PM3_CACHE_DIR`, `PM3_VERSION`, `PM3_DOWNLOAD_BASE`, `PM3_REPO`, …); they are
-documented in [`npmjs/README.md`](npmjs/README.md).
+`daemon.lock` is judged by its content and no other rule. Under the lock the daemon looks for a
+daemon *process* for this home before spawning one, because a daemon renames itself for `ps`
+before it publishes `daemon.port`, and for that stretch the socket says "no daemon" — measured,
+ten starts in ten produced a second daemon that nothing could list or stop.
 
 ## Who may drive the daemon
 
