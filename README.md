@@ -140,9 +140,11 @@ for — most with the number that was wrong before the fix, because that number 
 the suite exists. A suite whose reason is not in its header is a suite nobody will dare
 change.
 
-They share `scripts/lib.sh`. Its `wait_until` is what keeps them honest: a fixed
-`sleep 1` after an action is wrong in both directions at once — too slow on an
-idle machine, a flake on a loaded one. Polling the condition at 50 ms also covers
+They share `scripts/lib.sh`. A wait that gives up says what it was waiting for and for how
+long — `wait_until: still false after 10000ms: status_is a online` — because the caller's
+message says what broke and this says which condition never became true. Its `wait_until` is
+what keeps them honest: a fixed `sleep 1` after an action is wrong in both directions at once
+— too slow on an idle machine, a flake on a loaded one. Polling the condition at 50 ms also covers
 the case a `sleep` cannot express: `daemon_count` is 2 before the second daemon
 has published `daemon.port`, so "started" and "serving" are two different waits.
 

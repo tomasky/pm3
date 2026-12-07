@@ -26,10 +26,19 @@ now_ms() { date +%s%3N; }
 wait_until() {
   local timeout=$1
   shift
-  local deadline=$(($(now_ms) + timeout))
+  local started deadline
+  started=$(now_ms)
+  deadline=$((started + timeout))
   while :; do
     "$@" && return 0
-    [ "$(now_ms)" -ge "$deadline" ] && return 1
+    if [ "$(now_ms)" -ge "$deadline" ]; then
+      # One line on stderr, naming the predicate and the time: the caller's own message says
+      # what broke, this says which condition was still false and for how long, which is the
+      # part that cannot be reconstructed after the fact from a suite that just says FAIL.
+      printf 'wait_until: still false after %sms: %s\n' \
+        "$(($(now_ms) - started))" "$*" >&2
+      return 1
+    fi
     sleep 0.05
   done
 }
