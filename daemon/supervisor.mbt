@@ -328,6 +328,13 @@ pub fn start_managed(
     app.desired_state = @pm3.status_online
     app.status = @pm3.status_stopped
     managed.restarting = false
+    // The generation is bumped here too, and this is the difference between 19 and 20: the
+    // supervisor of the child this restart just stopped still had the current number, woke on
+    // its exit, found `restarting` cleared by the lines above, and wrote `desired_state =
+    // stopped` over the `online` this block had just set — measured in a full run as
+    // `a18 desired= stopped status= stopped` after the storm, with `resurrect` then restoring
+    // 19. A guard that refuses the start has to take ownership of the record as well.
+    managed.generation = managed.generation + 1
     return
   }
   app.desired_state = @pm3.status_online
@@ -747,20 +754,20 @@ pub async fn restart_all_managed(
 ///|
 /// Halt every app, keeping each one's `desired_state`: the stops overlap, and what the
 /// daemon's own shutdown waits for is one grace period, not one per app.
+///
+/// `keep_desired=true` rather than a snapshot-and-restore, which is what this used to do: a
+/// snapshot survives only if the code after the batch runs, and during a `kill` it may not.
+/// Measured in a full run, a `kill` landing on a `restart all` left one app with
+/// `desired= stopped`: the batch had written `stopped`, that app's supervisor woke on its
+/// child's `SIGINT` before the restore, saw `wants_stop()` true, saved, and the daemon was
+/// gone before the restore could save `online` again. `resurrect` then restored 19 of 20.
+/// With `keep_desired`, nothing is ever written that would have to be undone — and
+/// `begin_stop` also marks the app `restarting`, so its supervisor skips the record entirely.
 pub async fn halt_all_managed(
   state : DaemonState,
   apps : Array[Managed],
 ) -> Unit {
-  let desired : Array[String] = []
-  for managed in apps {
-    desired.push(managed.app.desired_state)
-  }
-  stop_all_managed(state, apps)
-  let mut i = 0
-  for managed in apps {
-    managed.app.desired_state = desired[i]
-    i = i + 1
-  }
+  stop_all_managed(state, apps, keep_desired=true)
 }
 
 ///|

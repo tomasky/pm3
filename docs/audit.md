@@ -884,6 +884,39 @@ app gone, plus a read during the same restart that still answers with three apps
 fix must not have removed). Reverse-verified: the pre-fix binary fails on trial 1 or 2 of every
 run; the fixed one passes.
 
+## `kill`'s halt wrote `desired=stopped` and restored it in memory only
+
+The full run after the supervisor-generation fix failed the same suite with the same line:
+
+```
+wait_until: still false after 60012ms: apps_up
+--- not online:
+    dump: a18 desired= stopped status= stopped
+FAIL: resurrect after the storm left 19 of 20 apps running
+```
+
+So the generation guard closed one path and not the one that was firing. A temporary trace in the
+supervisor's exit branch, built into a throwaway binary and run over six storm trials, caught the
+writer once:
+
+```
+TRACE a18 gen=1 cur=1 code=-2
+```
+
+`code=-2` is `SIGINT`: the app's **own, current** supervisor, not a superseded one, and it wrote
+because `should_restart` was false — `wants_stop()` was already true. The halt's
+`halt_all_managed` did that: it snapshotted every `desired_state`, called
+`stop_all_managed` (which writes `stopped` for each app), and restored the snapshot afterwards.
+Inside a `kill` the code after the batch may never run, and a supervisor waking in the middle
+writes and saves `stopped` on its own. One app is exactly what lands between the batch's save and
+the daemon's death.
+
+`halt_all_managed` is now `stop_all_managed(state, apps, keep_desired=true)` — nothing is written
+that would have to be undone, and `begin_stop` also sets `restarting`, so the supervisor skips the
+record entirely. The snapshot-and-restore is gone. Measured: the same traced binary **8 runs in a
+row pass and the trace never fires again**, and the runner
+(`daemon.mbt:1473`, the shutdown path) is the only caller.
+
 ## A restart's old supervisor wrote over the record of the new one
 
 `scripts/test-kill-under-load.sh` failed in a full run: `resurrect` after the storm answered
