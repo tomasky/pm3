@@ -125,8 +125,58 @@ grep -q '^[0-9][0-9]:[0-9][0-9]:[0-9][0-9] .*fresh-line' "$work/ts2.out" ||
   fail "logs --timestamp=HH:mm:ss: the format was not used — $(grep fresh-line "$work/ts2.out" | head -1)"
 echo "  logs --timestamp: new lines carry it, a custom format is used, the tail is not decorated"
 
+# 8. A numeric option that does not parse is a refusal, not a default. Measured before this,
+#    `pm3 start a --max-memory-restart 100X` answered `started a (pm_id 0)` and recorded
+#    `max_memory_restart: 0` — an app the user believed was capped and was not — while PM2 7.1.3
+#    answers exit 1, `Verify "max_memory_restart" with regex failed`. Each case below must name the
+#    option, exit 1, and leave no record behind.
+bad_value() {
+  local opt=$1 value=$2 want=$3
+  local name out rc rows
+  name="bad-$(echo "$opt" | tr -d '-')"
+  out=$("$PM3" start "$work/long.sh" --name "$name" "$opt" "$value" 2>&1)
+  rc=$?
+  [ "$rc" -eq 1 ] || fail "$opt $value: exit $rc (wanted 1) — $(echo "$out" | grep -v spawning | head -1)"
+  echo "$out" | grep -q "$want" ||
+    fail "$opt $value: the answer does not say '$want' — $(echo "$out" | grep -v spawning | head -1)"
+  rows=$("$PM3" list --json 2>/dev/null |
+    python3 -c 'import json,sys; print(len([a for a in json.load(sys.stdin) if a["name"].startswith("bad-")]))')
+  [ "$rows" -eq 0 ] || fail "$opt $value: the refusal still recorded $rows app(s)"
+  echo "  $opt $value: exit 1, named, nothing recorded"
+}
+bad_value --max-memory-restart 100X "is not a size"
+bad_value --max-restarts abc "is not a whole number"
+bad_value --kill-timeout -5 "is not a whole number"
+bad_value --restart-delay abc "is not a whole number"
+bad_value --stop-exit-codes 0,abc "is not a whole number"
+
+# And `restart` checks them before it stops anything: the pid must not move.
+"$PM3" start "$work/long.sh" --name withpid >/dev/null 2>&1 || fail "could not start withpid"
+wait_until 15000 status_is withpid online || fail "withpid did not come online"
+pid_before=$(field_of withpid pid)
+out=$("$PM3" restart withpid --max-memory-restart 100X 2>&1)
+rc=$?
+[ "$rc" -eq 1 ] || fail "restart with a bad size exited $rc (wanted 1)"
+[ "$(field_of withpid pid)" = "$pid_before" ] ||
+  fail "a refused restart still restarted the app (pid $pid_before → $(field_of withpid pid))"
+echo "  restart with a bad value: exit 1 before anything stops, pid unchanged"
+
+# The control: the same options with values that parse are recorded as written.
+"$PM3" delete withpid >/dev/null 2>&1 || true
+"$PM3" start "$work/long.sh" --name good --max-memory-restart 100M --max-restarts 3 \
+  --kill-timeout 2000 >/dev/null 2>&1 || fail "valid numeric options were refused"
+good=$(python3 - "$PM3_HOME/dump.json" <<'PY'
+import json, sys
+for a in json.load(open(sys.argv[1])):
+    if a["name"] == "good":
+        print(a["max_memory_restart"], a["max_restarts"], a["kill_timeout"])
+PY
+)
+[ "$good" = "104857600 3 2000" ] || fail "valid options were not recorded as written: $good"
+echo "  valid numeric options: 100M → 104857600, 3 and 2000 recorded"
+
 "$PM3" kill >/dev/null 2>&1 || true
 wait_for_no_daemon || fail "pm3 kill left a daemon behind"
 
-echo "OK: each start option that could fail quietly has an effect, and logs --timestamp" \
-  "decorates what arrives and leaves the tail alone"
+echo "OK: each start option that could fail quietly has an effect, a value that does not parse" \
+  "is refused rather than defaulted, and logs --timestamp decorates what arrives"

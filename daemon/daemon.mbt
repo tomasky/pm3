@@ -21,27 +21,27 @@ fn opt_bool(value : String, fallback : Bool) -> Bool {
 }
 
 ///|
-/// Integer option with a default.
-fn opt_int(value : String, fallback : Int32) -> Int32 {
-  match @pm3.parse_non_negative_int(value) {
-    Some(v) => v
-    None => fallback
-  }
-}
-
-///|
-/// Size option with a default.
-fn opt_size(value : String, fallback : Int64) -> Int64 {
-  match @pm3.parse_size(value) {
-    Some(v) => v
-    None => fallback
-  }
-}
-
-///|
 /// Apply the `opts` of a `start` request to an app record. Returns why an option could not be
 /// applied, when one could not.
+///
+/// A numeric option that does not parse is a *refusal*, not a default. Measured before this,
+/// `pm3 start a --max-memory-restart 100X` answered `started a (pm_id 0)` and recorded
+/// `max_memory_restart: 0` — an app the user believed was capped and was not — while PM2 7.1.3
+/// answers exit 1, `Verify "max_memory_restart" with regex failed`. The same for
+/// `--max-restarts abc`: recorded 16, exit 0.
 fn apply_start_opts(app : @pm3.App, opts : Map[String, String]) -> String? {
+  let problems : Array[String] = []
+  let whole_number = fn(key : String, value : String) -> Int32? {
+    match @pm3.parse_non_negative_int(value) {
+      Some(v) => Some(v)
+      None => {
+        problems.push(
+          "\{key}: \{value} is not a whole number (0 or more, with no suffix)",
+        )
+        None
+      }
+    }
+  }
   for key, value in opts {
     match key {
       "namespace" => app.app_namespace = value
@@ -53,21 +53,49 @@ fn apply_start_opts(app : @pm3.App, opts : Map[String, String]) -> String? {
       "merge_logs" => app.merge_logs = opt_bool(value, false)
       "log_date_format" => app.log_date_format = value
       "autorestart" => app.autorestart = opt_bool(value, true)
-      "max_restarts" => app.max_restarts = opt_int(value, 16)
-      "restart_delay" => app.restart_delay = opt_int(value, 0)
-      "min_uptime" => app.min_uptime = opt_int(value, 1000)
-      "max_memory_restart" => app.max_memory_restart = opt_size(value, 0L)
-      "kill_timeout" => app.kill_timeout = opt_int(value, 1600)
+      "max_restarts" =>
+        match whole_number("max_restarts", value) {
+          Some(v) => app.max_restarts = v
+          None => ()
+        }
+      "restart_delay" =>
+        match whole_number("restart_delay", value) {
+          Some(v) => app.restart_delay = v
+          None => ()
+        }
+      "min_uptime" =>
+        match whole_number("min_uptime", value) {
+          Some(v) => app.min_uptime = v
+          None => ()
+        }
+      "max_memory_restart" =>
+        match @pm3.parse_size(value) {
+          Some(v) => app.max_memory_restart = v
+          None =>
+            problems.push(
+              "max_memory_restart: \{value} is not a size (100K, 100M, 1G, or a number of bytes)",
+            )
+        }
+      "kill_timeout" =>
+        match whole_number("kill_timeout", value) {
+          Some(v) => app.kill_timeout = v
+          None => ()
+        }
       "kill_signal" => app.kill_signal = value
       "stop_exit_codes" => {
         let codes : Array[Int32] = []
         for part in value.split(",") {
           match @pm3.parse_non_negative_int(part) {
             Some(code) => codes.push(code)
-            None => ()
+            None =>
+              problems.push(
+                "stop_exit_codes: \{part} is not a whole number (a comma-separated list like 0,2)",
+              )
           }
         }
-        app.stop_exit_codes = codes
+        if codes.length() > 0 {
+          app.stop_exit_codes = codes
+        }
       }
       "cron_restart" =>
         match @pm3.cron_value_problem(value) {
@@ -91,7 +119,20 @@ fn apply_start_opts(app : @pm3.App, opts : Map[String, String]) -> String? {
       _ => ()
     }
   }
-  None
+  if problems.length() > 0 {
+    Some(problems[0])
+  } else {
+    None
+  }
+}
+
+///|
+/// Whether the request's options make sense, without touching a real record: they are applied to a
+/// throwaway app, which is exactly what `apply_start_opts` does to the real one. `restart` uses
+/// this before it stops anything, so a typo costs nothing — the same shape as the cron pattern
+/// check next to it.
+fn opts_problem(opts : Map[String, String]) -> String? {
+  apply_start_opts(@pm3.App::new("", "", []), opts)
 }
 
 ///|
@@ -674,6 +715,13 @@ async fn dispatch(
             Some(problem) => return @pm3.Response::failure(problem)
             None => ()
           }
+        None => ()
+      }
+      // Options are checked before anything stops, for the same reason the pattern is: a typo in
+      // `--max-memory-restart 100X` must cost nothing. Measured before this, it was applied to the
+      // record as 0 and the restart went ahead.
+      match opts_problem(request.opts) {
+        Some(problem) => return @pm3.Response::failure(problem)
         None => ()
       }
       if apps.length() == 0 {

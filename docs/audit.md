@@ -837,6 +837,43 @@ The suite prints the dump's `desired` and `status` for apps that are not online 
 because "left behind because its wish was `stopped`" and "started and died" are different bugs and
 the table alone cannot tell them apart. That line is what identified both of the last two findings.
 
+## A numeric option that did not parse was replaced with the default
+
+The same sweep as below, done on the *values* rather than the option names. Measured:
+
+| command | pm3, before | PM2 7.1.3 |
+| --- | --- | --- |
+| `pm3 start a --max-memory-restart 100X` | exit 0, `started a (pm_id 0)`, `max_memory_restart: 0` | exit 1, `Verify "max_memory_restart" with regex failed` |
+| `pm3 start a --max-restarts abc` | exit 0, recorded 16 | exit 1, `Expect "max_restarts" to be a typeof [object Number]` |
+| `pm3 restart a --restart-delay abc` | exit 0, recorded 0 | exit 1 |
+| `pm3 start a --stop-exit-codes 0,abc` | exit 0, recorded `[0]` | exit 1 |
+| `pm3 start a --kill-timeout -5` | exit 0, recorded 1600 | exit 0, accepts it |
+
+`max_memory_restart: 0` is the worst of these: the user wrote a limit and got no limit, with a
+success message. The helpers `opt_int`/`opt_size` returned the fallback on a parse failure and
+`apply_start_opts` — which already returned "why an option could not be applied" — only reported
+the cron pattern. Both helpers are gone; every numeric option now pushes a named problem and the
+value is not written:
+
+```
+pm3: max_memory_restart: 100X is not a size (100K, 100M, 1G, or a number of bytes)
+pm3: max_restarts: abc is not a whole number (0 or more, with no suffix)
+pm3: stop_exit_codes: abc is not a whole number (a comma-separated list like 0,2)
+```
+
+`restart` checks the options **before it stops anything**, through `opts_problem`, which applies
+them to a throwaway `App` — the same code path, so there is no second validator to drift. Measured
+on a refused restart: exit 1, pid unchanged, `restarts` still 0.
+
+`--kill-timeout -5` is the one place pm3 is stricter than PM2, which accepts it: a negative grace
+period would be silently turned into the default, and there is nothing to lose by refusing. It is
+in the README's differences table.
+
+`scripts/test-option-effects.sh` holds all of it — five bad values, the refused restart, and the
+control that `--max-memory-restart 100M --max-restarts 3 --kill-timeout 2000` is recorded as
+`104857600 3 2000`. Reverse-verified: `FAIL: --max-memory-restart 100X: exit 0 (wanted 1) —
+started bad-maxmemoryrestart (pm_id 0)`.
+
 ## An option that is stored and never read
 
 `compression_level` (refused rather than stored, above) is one instance of a shape, so the whole
