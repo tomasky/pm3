@@ -747,6 +747,36 @@ already spent — and six seconds later it has spent that one too
 (`errored restarts=3 unstable=2`). A limit that only `pm3 delete` could clear would
 turn an automatic restart cap into manual data loss.
 
+## A log stream whose daemon went away said nothing
+
+Measured on both sides, killing the daemon mid-stream: `pm2 logs` 7.1.3 printed nothing more,
+never exited (still running at the 15s `timeout`), and a person watching had no way to tell a
+quiet app from a daemon that was gone. pm3 7.1.3-measured the same way was identical — `pm3 logs`
+survived the `SIGKILL` and kept its `timeout` alive, printing nothing.
+
+The first attempt at a notice looked at `daemon.port`, and did not fire: a daemon killed with
+`SIGKILL` never removes the file, so it says nothing about the process. The check now pings the
+daemon once a second (`try_call` with `cmd_ping`, 1s bound) and a `Reach::Absent` — nothing
+listening — is the signal:
+
+```
+pm3: the daemon is gone; still following the log files it left (Ctrl-C to stop)
+```
+
+On stderr, once, and the stream keeps going: a `SIGKILL`ed daemon leaves its apps running and
+their files still grow, so exiting would lose the output the person came for. `pm3 logs` on a
+quiet daemon prints nothing extra (measured: empty stderr over a 4s stream), and a clean `kill`
+followed by `pm3 logs` starts a fresh daemon and prints only the spawn notice.
+
+`scripts/test-logs-tail.sh` holds it: start a stream, `SIGKILL` the daemon, require the notice on
+stderr within 15s, require it *not* to be on stdout, and require the stream to still be running.
+Reverse-verified against the pre-fix binary:
+
+```
+wait_until: still false after 15151ms: grep -q the daemon is gone …/watch.err
+FAIL: the stream never said the daemon was gone
+```
+
 ## A command that was slow enough to be sent twice
 
 `pm3 delete a` issued while `restart all` held the app lock answered `no such process` for an

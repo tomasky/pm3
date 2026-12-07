@@ -1128,10 +1128,37 @@ async fn cmd_logs(args : Array[String]) -> Unit {
       for file in files {
         group.spawn_bg(() => follow_log_file(file, width, raw, timestamp))
       }
+      // PM2 7.1.3 hangs here without a word: measured, `pm2 logs` streaming when `pm2 kill`
+      // ran kept printing nothing, never exited, and the person watching could not tell a
+      // quiet app from a daemon that was gone. Following does not stop — a killed daemon can
+      // leave its apps running, and those files still grow — but the stream says what happened
+      // once, on stderr, so the answer channel stays clean.
+      group.spawn_bg(() => watch_stream_daemon())
       while true {
         @async.sleep(1000)
       }
     })
+  }
+}
+
+///|
+/// Say once when the daemon behind a log stream goes away.
+async fn watch_stream_daemon() -> Unit {
+  // Asking rather than looking at `daemon.port`: a daemon killed with SIGKILL leaves the file
+  // behind, so the file says nothing about the process. A `ping` a second is cheap — measured,
+  // p50 7ms — and it also distinguishes a daemon that died from one that is merely busy.
+  let ping = @pm3.Request::new(@pm3.cmd_ping)
+  while true {
+    @async.sleep(1000)
+    match try_call(ping, timeout_ms=1000) {
+      Reach::Absent => {
+        print_error(
+          "pm3: the daemon is gone; still following the log files it left (Ctrl-C to stop)",
+        )
+        return
+      }
+      _ => ()
+    }
   }
 }
 

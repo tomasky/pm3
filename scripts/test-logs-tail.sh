@@ -102,6 +102,34 @@ t1-out.log") ;;
 esac
 echo "  default names: $(echo "$out_header" | tr '\n' ' ')"
 
+# 6. A stream whose daemon goes away says so, once, on stderr — and keeps following. Measured,
+#    `pm2 logs` streaming when its daemon was killed printed nothing, never exited, and the
+#    person watching could not tell a quiet app from a daemon that was gone. Following continues
+#    on purpose: a SIGKILLed daemon leaves its apps running, and those files still grow.
+cat >"$work/watch.sh" <<'EOS'
+#!/bin/sh
+i=0
+while :; do echo tick-$i; i=$((i+1)); sleep 0.2; done
+EOS
+chmod 755 "$work/watch.sh"
+"$P" start "$work/watch.sh" --name w >/dev/null 2>&1 || fail "could not start w"
+wait_until 15000 status_is w online || fail "w did not come online"
+( timeout 12 "$P" logs w >"$work/watch.out" 2>"$work/watch.err" ) &
+stream=$!
+wait_until 15000 test -s "$work/watch.out" || fail "the log stream printed nothing"
+d=$(daemon_pids | head -1)
+[ -n "$d" ] || fail "no daemon to kill for the stream test"
+kill -9 "$d" 2>/dev/null || true
+wait_until 15000 grep -q "the daemon is gone" "$work/watch.err" ||
+  fail "the stream never said the daemon was gone — stderr: $(head -2 "$work/watch.err" 2>/dev/null)"
+grep -q "the daemon is gone" "$work/watch.out" &&
+  fail "the notice went to stdout, where a payload reader would take it for a log line"
+kill -0 "$stream" 2>/dev/null || fail "the stream exited instead of following what the daemon left"
+echo "  a stream whose daemon was killed says so on stderr and keeps following"
+kill "$stream" 2>/dev/null || true
+pkill -9 -f -- "$work/watch.sh" 2>/dev/null || true
+
 "$P" kill >/dev/null 2>&1 || true
 wait_for_no_daemon || fail "pm3 kill left a daemon behind"
-echo "OK: pm3 logs tails, follows, stops on SIGINT without touching the app, and uses PM2's file names"
+echo "OK: pm3 logs tails, follows, stops on SIGINT without touching the app, uses PM2's file names," \
+  "and names a daemon that went away mid-stream"
