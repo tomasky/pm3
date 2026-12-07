@@ -46,6 +46,15 @@ pub struct Managed {
   ///
   /// Set by the restart's stop, cleared by every `start_managed`.
   mut restarting : Bool
+  /// Which supervisor owns the app. Bumped by every `start_managed`; a supervisor that wakes
+  /// with the number it was given no longer owns the record, because a restart has already
+  /// started the next one.
+  ///
+  /// Measured under a `kill` / `restart all` storm: the old supervisor wakes on its child's
+  /// exit *after* the new `start_managed` has reset `restarting`, so the `restarting` test no
+  /// longer recognised it, and the exit path wrote `desired_state = stopped` over a start that
+  /// had just happened — `resurrect` then brought back 19 of 20 with nothing naming the one.
+  mut generation : Int
 }
 
 ///|
@@ -207,6 +216,7 @@ pub fn DaemonState::add(self : DaemonState, app : @pm3.App) -> Managed {
     last_cpu_ticks: 0L,
     last_cpu_at: 0L,
     restarting: false,
+    generation: 0,
     lock: @async.Mutex::Mutex(),
   }
   self.apps.set(id, managed)
@@ -331,6 +341,7 @@ pub async fn DaemonState::load(self : DaemonState) -> Unit {
       last_cpu_at: 0L,
       lock: @async.Mutex::Mutex(),
       restarting: false,
+      generation: 0,
     })
   }
 }

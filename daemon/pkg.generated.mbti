@@ -278,6 +278,7 @@ pub struct Managed {
   mut last_cpu_at : Int64
   lock : @async.Mutex
   mut restarting : Bool
+  mut generation : Int32
 }
 
 #derive(Eq, @debug.Debug)

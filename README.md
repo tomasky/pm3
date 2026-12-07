@@ -128,7 +128,7 @@ The suites, by what they hold:
 | one daemon, one start | `concurrent-start`, `start-window`, `silent-daemon`, `control-lockout`, `connection-flood` |
 | lifecycle under load | `concurrent-lifecycle`, `internal-restart-race`, `kill-under-load`, `restart-storm`, `stop-idempotent`, `stop-exit-codes`, `halt-budget` |
 | the daemon's bookkeeping | `orphan-reaping`, `doctor-orphan`, `daemonizing-app`, `resurrect-missing`, `update-partial` |
-| supervision settings | `cron-restart`, `lifecycle-options`, `memory-restart`, `memory-budget`, `start-refusals` |
+| supervision settings | `cron-restart`, `lifecycle-options`, `memory-restart`, `memory-budget`, `start-refusals`, `option-effects` |
 | more than one target | `multi-target` |
 | configuration and policy | `config-honesty` |
 | the state directory | `state-permissions`, `state-dir-security`, `doctor-permissions`, `token-lifetime`, `dump-atomic`, `dump-forward-compat` |

@@ -151,6 +151,7 @@ async fn supervise(
   group : @async.TaskGroup[Unit],
   state : DaemonState,
   id : Int32,
+  generation : Int,
 ) -> Unit {
   while state.running {
     let managed = match state.get(id) {
@@ -266,6 +267,13 @@ async fn supervise(
       })
     })
     let code = proc.wait()
+    // A restart has replaced this supervisor: its child's exit says nothing about the app the
+    // new supervisor is starting, and writing the record here is what turned a restart into
+    // `desired=stopped` under a kill (see `Managed.generation`).
+    if managed.generation != generation {
+      daemon_log(app_exit_line(app, code))
+      break
+    }
     app.mark_exited(code)
     managed.proc = None
     daemon_log(app_exit_line(app, code))
@@ -324,10 +332,12 @@ pub fn start_managed(
   }
   app.desired_state = @pm3.status_online
   managed.restarting = false
+  managed.generation = managed.generation + 1
+  let generation = managed.generation
   app.status = @pm3.status_launching
   let task = group.spawn(no_wait=true, () => {
     guarded("supervisor for \{app.name}", () => {
-      supervise(group, state, app.pm_id)
+      supervise(group, state, app.pm_id, generation)
     })
   })
   managed.task = Some(task)

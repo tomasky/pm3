@@ -269,6 +269,16 @@ import json, sys
 for a in json.load(sys.stdin):
     if a["status"] != "online":
         print("   ", a["name"], a["status"], "pid=%s" % a["pid"])' >&2 || true
+  # The dump's `desired` is the fact that separates the two causes: an app resurrect left
+  # behind because its recorded wish was `stopped` (a start that was overwritten by a stale
+  # supervisor, fixed by `Managed.generation`) is a different bug from one that was started and
+  # died. Both were seen in this suite, and this line is what told them apart.
+  python3 - "$PM3_HOME/dump.json" >&2 <<'PY' || true
+import json, sys
+for a in json.load(open(sys.argv[1])):
+    if a.get("status") != "online":
+        print("    dump:", a["name"], "desired=", a.get("desired_state"), "status=", a.get("status"))
+PY
   fail "resurrect after the storm left $(psx probes) of 20 apps running"
 fi
 apps=$("$PM3" list --json 2>/dev/null | python3 -c 'import json,sys; print(len(json.load(sys.stdin)))')

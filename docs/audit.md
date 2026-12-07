@@ -747,6 +747,84 @@ already spent — and six seconds later it has spent that one too
 (`errored restarts=3 unstable=2`). A limit that only `pm3 delete` could clear would
 turn an automatic restart cap into manual data loss.
 
+## A restart's old supervisor wrote over the record of the new one
+
+`scripts/test-kill-under-load.sh` failed in a full run: `resurrect` after the storm answered
+success and 19 of 20 apps came back. The dump said why, and it was not the answer the suite was
+written around:
+
+```
+--- not online:
+    dump: a18 desired= stopped status= stopped
+wait_until: still false after 60019ms: apps_up
+FAIL: resurrect after the storm left 19 of 20 apps running
+```
+
+`desired=stopped` means something wrote over a start that had just happened — the class of the
+earlier "restart's stop half cleared `desired_state`" finding, through a path that fix did not
+close. The sequence, in `daemon/supervisor.mbt`:
+
+1. `restart_managed` stops the app: `begin_stop` sets `restarting = true` and kills the child.
+2. The **old** supervisor wakes from `proc.wait()`. Its own exit handling is still ahead of it.
+3. `start_managed` runs: it sets `restarting = false`, `status = launching`, and spawns the
+   next supervisor.
+4. The old supervisor reaches `if managed.restarting` — now `false`, because step 3 cleared it —
+   falls through to `should_restart` and then to
+   `app.desired_state = status_stopped; state.save()`.
+
+`restarting` is a flag on the record, so it cannot say *which* supervisor is looking at it.
+`Managed.generation` can: `start_managed` bumps it and hands the number to its supervisor, and
+an exit whose number is no longer the record's is logged and dropped without touching anything.
+Measured: the storm trial failed **1 run in 2** before (`run 1: FAIL … a18 desired= stopped`,
+`run 2: ok`) and its 4 trials are the ones the suite runs; after the change, **7 runs in a row
+pass**, and the eight lifecycle suites (`lifecycle-options`, `concurrent-lifecycle`,
+`restart-storm`, `internal-restart-race`, `stop-idempotent`, `cron-restart`, `memory-restart`,
+`dump-atomic`) pass too.
+
+The suite keeps a line of diagnosis for the next time: on failure it prints the dump's
+`desired` and `status` for the apps that are not online, because "left behind because its wish
+was `stopped`" and "started and died" are different bugs and the table alone cannot tell them
+apart. That line is what identified this one.
+
+## An option that is stored and never read
+
+The `compression_level` finding (refused rather than stored, above) is one instance of a shape,
+so the whole `start` option surface was swept for it: every name `pm3 start --help` lists, traced
+to the field it sets, and then measured by its *effect* rather than by the field being read. All
+twenty reach one, and the ten whose effect a person can see are now pinned:
+
+| option | effect measured |
+| --- | --- |
+| `--cwd` | a relative file the app writes lands in the app's directory |
+| `--log-date-format` | the out log line carries the rendered date |
+| `--time` | the out log line carries an ISO timestamp |
+| `--merge-logs` | stderr reaches the *out* file, and the error log stays empty; the control (no flag) keeps them apart |
+| `--stop-exit-codes 0` | `exit 0` is a clean stop: `stopped`, restarts 0 |
+| `--no-autorestart` | `stopped` and not relaunched, restarts 0 |
+| `--interpreter-args` | `sh -x` writes its trace to the error log |
+| `--node-args` | the same, by alias |
+| `logs --timestamp` | a line written *after* the tail carries `YYYY-MM-DD-HH:mm:ss `, a custom `--timestamp=HH:mm:ss` is honoured |
+| `logs --raw` | the `id|name |` prefix is dropped |
+
+Two measurements in this sweep were mine and wrong, both from reading the wrong lines: `logs
+--timestamp` "does nothing" was the *tail* (PM2 7.1.3's `printLogs` takes the format and never
+uses it — `lib/API/LogManagement.js:260`, and the stream path at `lib/API/Log.js:163` does use
+it, which pm3 matches exactly), and `--merge-logs` "loses stderr" was an app that never wrote to
+stderr. The suite pins the corrected behaviour, including the tail/stream difference.
+
+Two `logs` options PM2 accepts are refused by pm3 with `unknown option`: `--json` and `--format`
+(`--highlight` too). A refusal names the option and exits 1, which is the honest form for
+something not implemented rather than the quiet form, so they are not a finding — they are in
+Limitations.
+
+`scripts/test-option-effects.sh` is the guard. Reverse-verified by building a binary that parses
+`--merge-logs` and drops it (`app.merge_logs = false`):
+
+```
+wait_until: still false after 15347ms: grep -q err-line …/logs/m-out.log
+FAIL: --merge-logs: stderr did not reach the out log
+```
+
 ## A start that cannot work, and a restart of a script that is gone
 
 Three shapes, all measured against PM2 7.1.3 first:
