@@ -645,425 +645,257 @@ silence is not damage.
 
 ## Log rotation, memory and the restart budget, measured
 
-A disk that fills and recovers, memory samples the dump does not carry, the restart budget a
-memory restart spends, the `stop_exit_codes` status, and a cron trigger waited out rather than
-read back from the policy.
+Five measurements under one heading: a disk that fills and recovers, memory samples the dump does
+not carry, the restart budget a memory restart spends, the `stop_exit_codes` status, and a cron
+trigger waited out rather than read back.
 
-A full log disk is survivable, and measured to be: the daemon reports
-`log write failed for …: No space left on device` once every five seconds, keeps
-supervising, and when the space returns says
-`log writes to … work again (2577888 bytes were dropped while the file would not take them)`.
-The count matters as much as the recovery: a gap in a log that is counted is a
-different thing from a gap that is silent.
-`scripts/test-disk-full.sh` fills a tmpfs and frees it under the writer — under
-the writer, because the first version of that measurement used an app that wrote a
-fixed number of lines and then slept, and "no recovery line" was the test not
-writing anything to recover, not the daemon.
+**A full disk is survivable, and counted.** The daemon reports
+`log write failed for …: No space left on device` once every five seconds, keeps supervising, and
+on recovery says `log writes to … work again (2577888 bytes were dropped while the file would not
+take them)`. The count is the point: a gap that is counted is a different thing from a gap that is
+silent. `scripts/test-disk-full.sh` fills a tmpfs and frees it *under the writer*, because a
+measurement with an app that writes a fixed number of lines and sleeps is measuring the app.
 
-A sample is not state, so it is not saved: `dump.json` carries `"memory":"0"` for
-an app holding 8.1mb, because a sample only reaches the file when something else
-saves the dump. The live number is the daemon's answer —
-`pm3 list --json` says `8466432` where the kernel says `VmRSS=8268kB`, and that is
-the one `max_memory_restart` compares against. Reading the dump to judge memory is
-reading a file nobody promised; the first version of `test-memory-restart.sh` did
-exactly that and reported the supervisor as blind.
+**A sample is not state, so it is not saved.** `dump.json` carries `"memory":"0"` for an app
+holding 8.1mb; the live number is the daemon's answer — `pm3 list --json` says `8466432` where the
+kernel says `VmRSS=8268kB` — and that is what `max_memory_restart` compares against.
 
-A restart the operator cannot explain is indistinguishable from a crash, so the
-memory limit names itself:
+**A restart the operator cannot explain is indistinguishable from a crash**, so the limit names
+itself: `App [f1:0] memory 73.3mb over max_memory_restart 20.0mb, restarting`. Without that line
+an app over a 20M limit restarted six times in twelve seconds and the log said only
+`Stopping app:f1 id:0`, as if the app had chosen to stop.
+`scripts/test-memory-restart.sh` measures both halves — an app over 20M must restart *and* the log
+must name the number, and an app holding ~90MB under a 900M limit (`94072832b`) must be left alone.
 
-    App [f1:0] memory 73.3mb over max_memory_restart 20.0mb, restarting
+**A memory restart also pays for itself.** With `min_uptime = 10000`, `max_restarts = 2` and a
+limit the app always crosses, the first version reached `status=online restarts=8 unstable=0`:
+`restart_managed` added to `restarts` directly instead of through `record_restart`, so the number
+a user watches rose while the number that decides anything stayed at zero. Now the same app reaches
+`errored restarts=2 unstable=2` — it stops at the number written — while an app whose runs outlast
+`min_uptime` still restarts freely (`online restarts=4 unstable=0`). `scripts/test-memory-budget.sh`
+measures both, because each is the other's false pass.
 
-Measured without that line, an app over a 20M limit restarted six times in twelve
-seconds and the log said only `Stopping app:f1 id:0` and
-`App [f1:0] exited with code [0] via signal [SIGINT]` — a clean exit, twice over,
-as if the app had chosen to stop. The next place anyone looks after that is the
-app's own log, where there is nothing, because the limit is the supervisor's.
+**A listed exit code is an intentional exit.** PM2 folds a `stop_exit_codes` entry into `stopping`
+alongside "the user asked" and `autorestart = false`, then sets `STOPPED_STATUS`
+(`lib/God.js:447`); measured:
 
-`scripts/test-memory-restart.sh` measures both halves, because only one of them can
-fail in an obvious way: an app over its 20M limit has to restart *and* the log has
-to name the number, and an app holding the same ~90MB under a 900M limit has to be
-left alone with a real sample (measured `94072832b`). A test that only watched the
-first would pass against a supervisor that restarts everything that has a limit.
+```
+exit 0 listed:   restarts=0 unstable=0 status=errored   ← before
+exit 0 listed:   restarts=0 unstable=0 status=stopped   ← now
+exit 3 unlisted: restarts=5 unstable=5 status=errored
+exit 0, no list: restarts=5
+```
 
-A memory restart also pays for itself. `max_restarts` is a budget for restarts, and
-what spends it is a run that ended — in PM2 the increment lives in `HandleExit`, so
-the reload behind `max_memory_restart` has no separate door out of it. Measured,
-`min_uptime = 10000`, `max_restarts = 2` and a limit the app always crosses:
+`errored` is what alerts are built on, so a poller finishing its work would page someone every time
+it did exactly what it had been told. `scripts/test-stop-exit-codes.sh` measures all three, because
+each is the others' false pass.
 
-    status=online restarts=8 unstable=0
+**A cron trigger is measured by waiting out a boundary**, not by reading the policy back: a
+scheduler that never fires looks exactly like one with nothing due. With
+`rotate_interval = "0 * * * * *"` and `max_size` far above what the app writes, a rotation in the
+window can only be the schedule: `rotated: r1-out__2026-12-03_23-24-00.log (28501 bytes)`, and the
+live log resumes afterwards. The first version used the five-field `"0 * * * *"` and reported the
+scheduler silent — that is an *hourly* clock: from 00:00:30 the next five-field fire is 3570s away
+against 30s for the six-field form, a factor of sixty in rotation frequency from one character.
+`pm3_test.mbt` pins both forms against that clock.
 
-Eight restarts and the budget untouched: `restart_managed` added to `restarts` itself
-instead of going through `record_restart`, so the number a user watches went up while
-the number that decides anything stayed at zero, and `max_restarts` was not a limit
-at all for this path. Now the same app reaches `errored restarts=2 unstable=2` — it
-stops exactly at the number written — while an app whose runs outlast `min_uptime`
-still restarts freely (`online restarts=4 unstable=0`), which is PM2's rule and the
-reason `min_uptime` exists.
-
-A `stop_exit_codes` entry is an intentional exit, and PM2 reports it that way:
-`HandleExit` folds a listed code into `stopping` alongside "the user asked" and
-`autorestart = false`, then sets `STOPPED_STATUS` (`lib/God.js:447`). Measured, an app
-that exited with its own listed code:
-
-    exit 0 listed:   restarts=0 unstable=0 status=errored
-
-— not restarted, so the list was read, and announced as a crash anyway. `errored` is
-what alerts are built on, so a poller that finishes its work would page someone every
-time it did exactly what it had been told. Now:
-
-    exit 0 listed:   restarts=0 unstable=0 status=stopped
-    exit 3 unlisted: restarts=5 unstable=5 status=errored
-    exit 0, no list: restarts=5
-
-The cron trigger is measured by waiting out a boundary, not by reading the policy
-back: a scheduler that never fires looks exactly like one with nothing due. Measured
-with `rotate_interval = "0 * * * * *"` and `max_size` far above anything the app
-writes, so a rotation in the window can only be the schedule:
-
-    rotated: r1-out__2026-12-03_23-24-00.log (28501 bytes)
-
-and the live log resumes afterwards, because a rotation that stops the pump is worse
-than none. The first version of that suite used `"0 * * * *"` and reported the
-scheduler as silent — it was measuring an *hourly* clock: five fields are the usual
-cron, six add seconds, and from 00:00:30 the next five-field fire is 3570s away
-against 30s for the six-field form. A factor of sixty in how often logs are rotated,
-from one character, so `pm3_test.mbt` now pins both forms against that same clock.
-
-`scripts/test-stop-exit-codes.sh` measures all three, because each is the others'
-false pass: only watching "listed is not restarted" passes against a supervisor that
-restarts nothing; only watching "unlisted is restarted" passes against one that
-ignores the list; and dropping the third lets zero be read as a listed code by
-accident, which is the one an absent list would hit.
-
-`scripts/test-memory-budget.sh` measures both halves, because each is the other's
-false pass: a test that only watches the budget being spent passes against a
-supervisor that stops *all* memory restarts, and one that only watches the app keep
-going passes against a budget nothing reads. The two apps are the same size and
-differ only in `min_uptime`.
-
-The budget is not a trap either, and that is the same measurement. `pm3 restart` on
-the errored app gives `online restarts=1 unstable=0` — a fresh budget, not one
-already spent — and six seconds later it has spent that one too
-(`errored restarts=3 unstable=2`). A limit that only `pm3 delete` could clear would
-turn an automatic restart cap into manual data loss.
+The budget is not a trap either: `pm3 restart` on the errored app gives
+`online restarts=1 unstable=0` — a fresh budget, not one already spent — and six seconds later it
+has spent that one too (`errored restarts=3 unstable=2`). A limit only `pm3 delete` could clear
+would turn an automatic restart cap into manual data loss.
 
 ## `--env` at restart replaced the environment instead of adding to it
 
-Measured: `pm3 start e --env A=1 --env B=2`, then `pm3 restart e --env A=9`. The restart
-answered `restarted 1 process(es)`, and the app came back with `A=9` and **no `B`** — the record's
-`env` was the one map from the command line (`apply_start_opts` did `app.env = env`), and the
-running process confirmed it (`A=9` alone in its environment).
+Measured: `pm3 start e --env A=1 --env B=2`, then `pm3 restart e --env A=9`. The restart answered
+`restarted 1 process(es)` and the app came back with `A=9` and **no `B`** — `apply_start_opts` did
+`app.env = env`, and the running process confirmed it (`A=9` alone in its environment). Nothing in
+the flag's documentation ("set an environment variable") or in PM2 says a restart clears what the
+app already had: `pm2 restart --update-env` merges, plain `pm2 restart` keeps the stored one.
 
-Nothing about that is in the flag's documentation ("set an environment variable") or in what PM2
-does: `pm2 restart --update-env` merges the current shell into the app's environment, and plain
-`pm2 restart` keeps the stored one. Half a configuration disappearing behind a success message is
-the shape this audit keeps finding, so `--env` now merges:
+`--env` now merges. Measured on the *process*: `A=1 B=2` → `restart --env A=9` → `A=9 B=2`. A new
+app's map is empty, so `pm3 start` is unchanged.
 
-```
-start:   A=1 B=2          (process environment and record)
-restart --env A=9
-after:   A=9 B=2          (measured on the process, not only on the record)
-```
-
-A new app's map starts empty, so `pm3 start` is unchanged by this.
-
-`scripts/test-lifecycle-options.sh` holds it: the app writes its `[AB]` variables to a path baked
-into its script (not read from its environment — that variable is one a replace would drop), the
-restart must leave `A=9` **and** `B=2` there. Reverse-verified against `a911adb`:
-
-```
-FAIL: --env at restart dropped a variable the app already had: A=9
-```
-
-Three of this check's own first drafts were wrong, all worth recording: the app read its output
-path from the environment (so the replace hid the failure as "it never wrote anything"); the wait
-was written `wait_until 15000 test -n "$(seen)"`, where the substitution expands once before
-polling and the predicate is a constant; and the `rm -f` of the previous round's file came *after*
-the restart, so it deleted what the restarted app had already written and the check waited for it
-until the 15s timeout. The predicate is a function and the file is removed before the command now.
-
-The rest of `--env`'s contract is pinned by the same suite, because each of these is a place a
-later refactor could quietly change the meaning: `--env B=` sets an empty value (`B=` in the
-process environment, and the other variables survive); a word without `=` is refused with
-`pm3: --env expects KEY=VALUE` and exit 1; and dropping a variable has one route — `pm3 delete`
-then `pm3 start`, which is a new record.
-
+`scripts/test-lifecycle-options.sh` holds it, together with the rest of the contract: `--env B=`
+sets an empty value rather than deleting, a word without `=` is refused with
+`pm3: --env expects KEY=VALUE` and exit 1, and dropping a variable takes a new record (`delete`
+then `start`). Reverse-verified against `a911adb`:
+`FAIL: --env at restart dropped a variable the app already had: A=9`.
 
 ## A log file that is gone was dropped from the answer
 
-Measured on both sides with an app started as `--out-file …/t.log` and the file then deleted:
-`pm2 logs t --nostream` lists only the remaining `t-error.log` and says nothing; with both files
-deleted it prints the header and exits 0. pm3 did the same, so the reader asked for one app's
-logs and got a smaller set with no reason.
+Measured on both sides with `--out-file …/t.log` and the file then deleted: `pm2 logs t --nostream`
+lists only the remaining `t-error.log` and says nothing, and with both deleted it prints the header
+and exits 0. pm3 did the same, so the reader asked for one app's logs and got a smaller set with no
+reason.
 
-The path is now named, on stderr, by `pm3 logs`:
+The path is now named on stderr — `pm3: /…/t.log is gone; the app still writes to the file it
+opened, and the path comes back when the log rotates (`pm3 reloadLogs`) and the app writes again`
+— and the read still exits 0, because the lines that are there are real and PM2 exits 0. A
+separate `print_notice` writes to stderr without setting the CLI's failure flag.
 
-```
-pm3: /tmp/…/t.log is gone; the app still writes to the file it opened, and the path comes back
-when the log rotates (`pm3 reloadLogs`) and the app writes again
-```
-
-Two facts behind that wording, both measured rather than assumed:
-
-- **The exit code stays 0.** `print_error` sets the CLI's failure flag, and this is not a
-  failure: the lines that could be read are real, PM2 exits 0, and a script piping the tail keeps
-  working. A separate `print_notice` writes to stderr without touching the flag.
-- **`pm3 reloadLogs` alone is not enough**, which the first version of the message claimed.
-  Rotation happens on the next write (the sink sets `rotate_requested` and the pump acts on it),
-  so an app that writes nothing never reopens the path. Measured together with a writing app:
-  after `reloadLogs` the file is back with 4 lines and the notice is gone; with a silent app the
-  path stays missing. The message says both halves.
-
-`scripts/test-logs-tail.sh` holds it: the notice appears, it is not on stdout, the read exits 0,
-and after `reloadLogs` a writing app has its file back and no notice. Reverse-verified by
-building `a911adb` (the round before this one): `FAIL: the missing log file was not named`.
+Both halves of the message are measured: `reloadLogs` alone does **not** recreate the path, because
+rotation happens on the next write (a writing app: file back with 4 lines and the notice gone; a
+silent app: still missing). `scripts/test-logs-tail.sh` checks the notice, that it is not on
+stdout, the exit code, and the recovery. Reverse-verified against the previous build:
+`FAIL: the missing log file was not named`.
 
 ## A log stream whose daemon went away said nothing
 
-Measured on both sides, killing the daemon mid-stream: `pm2 logs` 7.1.3 printed nothing more,
-never exited (still running at the 15s `timeout`), and a person watching had no way to tell a
-quiet app from a daemon that was gone. pm3 7.1.3-measured the same way was identical — `pm3 logs`
-survived the `SIGKILL` and kept its `timeout` alive, printing nothing.
+Measured, killing the daemon mid-stream: `pm2 logs` 7.1.3 printed nothing more and never exited
+(still running at a 15s `timeout`), and pm3 behaved identically — a person watching cannot tell a
+quiet app from a daemon that is gone. Silence plus a hang is the two worst answers at once.
 
-The first attempt at a notice looked at `daemon.port`, and did not fire: a daemon killed with
-`SIGKILL` never removes the file, so it says nothing about the process. The check now pings the
-daemon once a second (`try_call` with `cmd_ping`, 1s bound) and a `Reach::Absent` — nothing
-listening — is the signal:
+The stream now pings once a second (`try_call` with `cmd_ping`, a 1s bound); `Reach::Absent` prints
+`pm3: the daemon is gone; still following the log files it left (Ctrl-C to stop)` on stderr, once,
+and keeps following — a `SIGKILL`ed daemon leaves its apps running and their files still grow.
+`daemon.port` is not the signal: a `SIGKILL`ed daemon never removes it. A quiet daemon prints
+nothing extra (measured: empty stderr over a 4s stream).
 
-```
-pm3: the daemon is gone; still following the log files it left (Ctrl-C to stop)
-```
-
-On stderr, once, and the stream keeps going: a `SIGKILL`ed daemon leaves its apps running and
-their files still grow, so exiting would lose the output the person came for. `pm3 logs` on a
-quiet daemon prints nothing extra (measured: empty stderr over a 4s stream), and a clean `kill`
-followed by `pm3 logs` starts a fresh daemon and prints only the spawn notice.
-
-`scripts/test-logs-tail.sh` holds it: start a stream, `SIGKILL` the daemon, require the notice on
-stderr within 15s, require it *not* to be on stdout, and require the stream to still be running.
-Reverse-verified against the pre-fix binary:
-
-```
-wait_until: still false after 15151ms: grep -q the daemon is gone …/watch.err
-FAIL: the stream never said the daemon was gone
-```
+`scripts/test-logs-tail.sh` requires the notice on stderr within 15s, not on stdout, with the
+stream still running. Reverse-verified: `wait_until: still false after 15151ms: grep -q the daemon
+is gone …/watch.err`, `FAIL: the stream never said the daemon was gone`.
 
 ## Scale knobs that were measured and then removed
 
 `test-kill-under-load` grew a `PM3_TEST_TRIALS` knob, and the obvious next step was
-`PM3_TEST_APPS` for `test-many-apps`. Both were dropped after measuring what more scale buys:
+`PM3_TEST_APPS`. Both were dropped after measuring what more scale buys:
 
 | raised to | result |
 | --- | --- |
 | `PM3_TEST_TRIALS=8`, two runs (16 interleavings) | all pass, nothing the four trials do not find |
 | `PM3_TEST_CLIENTS=16` | all pass, still one daemon |
-| `PM3_TEST_FLOOD=400` | the daemon holds its 128-connection cap and refuses 272 — the designed behaviour, not a defect |
+| `PM3_TEST_FLOOD=400` | 128 connections held, 272 refused — the designed cap, not a defect |
 
-The storm failures this audit found were caught on trials 1 and 3 of 4, at twenty apps. Twenty is
-also the size PM2's own examples use and the size at which every race in this document appeared,
-so it is the ceiling the suites are written at, and the two knobs that remain
-(`PM3_TEST_CLIENTS`, `PM3_TEST_FLOOD`) are there because their subject *is* the number: clients
-racing for one daemon, connections against the cap. A suite should pin what is known, not buy
-insurance against what is not.
+Every race in this document appeared at twenty apps, on trials 1 and 3 of 4. The two knobs that
+remain (`PM3_TEST_CLIENTS`, `PM3_TEST_FLOOD`) are there because their subject *is* the number. A
+suite should pin what is known, not buy insurance against what is not.
 
 ## A command that was slow enough to be sent twice
 
-`pm3 delete a` issued while `restart all` held the app lock answered `no such process` for an
-app that existed — and deleted it. The daemon log, instrumented for one command, showed two
-requests:
+`pm3 delete a` issued while `restart all` held the app lock answered `no such process` for an app
+that existed — and deleted it. Instrumented for one command, the daemon log showed two requests:
 
 ```
 DEBUG delete args=[a] apps=1 missing=[] table=[a, b, c]
 DEBUG delete args=[a] apps=0 missing=[a] table=[b, c]
 ```
 
-The client's no-answer loop (`client/ipc.mbt`) resends the request every 250ms so that a daemon
-that is *working* is not called dead. That is right for `list` and wrong for everything else: the
-first copy deleted the app, the queued copies arrived after it was gone, and the client printed
-whichever answer arrived first. Measured on the pre-fix binary: 4 of 6 runs printed
-`no such process`, and twice in a row the suite caught it on trial 1. A duplicated `restart` pays
-its grace twice, which is worse than a wrong answer.
+The client's no-answer loop (`client/ipc.mbt`) resends every 250ms so a daemon that is *working* is
+not called dead. Right for a read, wrong for anything else: the first copy deleted the app, the
+queued copies arrived after it was gone, and the client printed whichever answer arrived first
+(measured: 4 of 6 runs on the pre-fix binary). A duplicated `restart` pays its grace twice.
 
-Two changes:
+- **Only a read is resent** — `ping`, `version`, `list`, `describe`, `get_logrotate`, `get_config`.
+  The one mutation that may still be resent is one whose daemon has gone away, which the port file
+  answers without a request.
+- **The first attempt gets a 30s floor** for a command that changes state: the 5s default is what
+  made the delete give up, and with the resend gone a small budget would only turn that wait into
+  `accepted the connection and never answered` for work that had been done.
 
-- **Only a read is resent.** `is_read_only` covers `ping`, `version`, `list`, `describe`,
-  `get_logrotate` and `get_config`. For everything else the wait is unchanged — the log's
-  movement still tells a working daemon from a wedged one — and the one case that may be resent
-  is a daemon that has gone away, which the port file answers without a request.
-- **The first attempt gets a floor of 30s** for a command that changes state. The 5s default is
-  what made the delete give up: it was waiting out another command's shared grace, and with the
-  resend gone a small budget would have turned that wait into `accepted the connection and never
-  answered` for work that had been done. A floor, not a multiplication — `stop all` over twenty
-  apps already sums its own graces.
-
-`scripts/test-command-once.sh` is the guard: six deletes issued into a `restart all` of three
-apps with `--kill-timeout 3000`, each of which must answer `deleted 1 process(es)` and leave the
-app gone, plus a read during the same restart that still answers with three apps (the retry the
-fix must not have removed). Reverse-verified: the pre-fix binary fails on trial 1 or 2 of every
-run; the fixed one passes.
+`scripts/test-command-once.sh`: six deletes into a `restart all` of three apps with
+`--kill-timeout 3000`, each answering `deleted 1 process(es)` and leaving the app gone, plus a read
+during the same restart. Reverse-verified: the pre-fix binary fails on trial 1 or 2 of every run.
 
 ## `kill`'s halt wrote `desired=stopped` and restored it in memory only
 
-The full run after the supervisor-generation fix failed the same suite with the same line:
+The storm suite failed again with the same line (`a18 desired= stopped status= stopped`,
+`resurrect` restoring 19 of 20), so the generation guard had closed one path and not the firing
+one. A temporary trace in the supervisor's exit branch, run over six trials, caught the writer
+once: `TRACE a18 gen=1 cur=1 code=-2` — the app's **own current** supervisor (`gen == cur`), on its
+child's `SIGINT`, writing because `should_restart` was false, which meant `wants_stop()` was
+already true.
 
-```
-wait_until: still false after 60012ms: apps_up
---- not online:
-    dump: a18 desired= stopped status= stopped
-FAIL: resurrect after the storm left 19 of 20 apps running
-```
-
-So the generation guard closed one path and not the one that was firing. A temporary trace in the
-supervisor's exit branch, built into a throwaway binary and run over six storm trials, caught the
-writer once:
-
-```
-TRACE a18 gen=1 cur=1 code=-2
-```
-
-`code=-2` is `SIGINT`: the app's **own, current** supervisor, not a superseded one, and it wrote
-because `should_restart` was false — `wants_stop()` was already true. The halt's
-`halt_all_managed` did that: it snapshotted every `desired_state`, called
+The halt did that. `halt_all_managed` snapshotted every `desired_state`, called
 `stop_all_managed` (which writes `stopped` for each app), and restored the snapshot afterwards.
 Inside a `kill` the code after the batch may never run, and a supervisor waking in the middle
-writes and saves `stopped` on its own. One app is exactly what lands between the batch's save and
-the daemon's death.
+saves `stopped` for itself. One app is exactly what lands between the batch's save and the
+daemon's death.
 
-`halt_all_managed` is now `stop_all_managed(state, apps, keep_desired=true)` — nothing is written
-that would have to be undone, and `begin_stop` also sets `restarting`, so the supervisor skips the
-record entirely. The snapshot-and-restore is gone. Measured: the same traced binary **8 runs in a
-row pass and the trace never fires again**, and the runner
-(`daemon.mbt:1473`, the shutdown path) is the only caller.
+It is now `stop_all_managed(state, apps, keep_desired=true)`: nothing is written that would have
+to be undone, and `begin_stop` also sets `restarting`, so the supervisor skips the record. Measured:
+the same traced binary passes **8 runs in a row** and the trace never fires again. The shutdown
+path (`daemon.mbt:1473`) is its only caller. `daemon/miss_wbtest.mbt` states the invariant — "a
+kill's halt never writes desired_state" — with a plain `stop` as the control.
 
 ## A restart's old supervisor wrote over the record of the new one
 
-`scripts/test-kill-under-load.sh` failed in a full run: `resurrect` after the storm answered
-success and 19 of 20 apps came back. The dump said why, and it was not the answer the suite was
-written around:
-
-```
---- not online:
-    dump: a18 desired= stopped status= stopped
-wait_until: still false after 60019ms: apps_up
-FAIL: resurrect after the storm left 19 of 20 apps running
-```
-
-`desired=stopped` means something wrote over a start that had just happened — the class of the
-earlier "restart's stop half cleared `desired_state`" finding, through a path that fix did not
-close. The sequence, in `daemon/supervisor.mbt`:
-
-1. `restart_managed` stops the app: `begin_stop` sets `restarting = true` and kills the child.
-2. The **old** supervisor wakes from `proc.wait()`. Its own exit handling is still ahead of it.
-3. `start_managed` runs: it sets `restarting = false`, `status = launching`, and spawns the
-   next supervisor.
-4. The old supervisor reaches `if managed.restarting` — now `false`, because step 3 cleared it —
-   falls through to `should_restart` and then to
-   `app.desired_state = status_stopped; state.save()`.
+`test-kill-under-load` failed in a full run: `resurrect` answered success and 19 of 20 apps came
+back, with the dump showing `a18 desired= stopped status= stopped` — something had written over a
+start that had just happened. The sequence in `daemon/supervisor.mbt`: `restart_managed` stops the
+app (setting `restarting = true`), the **old** supervisor wakes from `proc.wait()`,
+`start_managed` clears `restarting` and spawns the next supervisor, and the old one then reaches
+`if managed.restarting` — now false — falls through to `should_restart`, and writes
+`desired_state = stopped`.
 
 `restarting` is a flag on the record, so it cannot say *which* supervisor is looking at it.
-`Managed.generation` can: `start_managed` bumps it and hands the number to its supervisor, and
-an exit whose number is no longer the record's is logged and dropped without touching anything.
-Measured: the storm trial failed **1 run in 2** before (`run 1: FAIL … a18 desired= stopped`,
-`run 2: ok`) and its 4 trials are the ones the suite runs; after the change, **7 runs in a row
-pass**, and the eight lifecycle suites (`lifecycle-options`, `concurrent-lifecycle`,
-`restart-storm`, `internal-restart-race`, `stop-idempotent`, `cron-restart`, `memory-restart`,
-`dump-atomic`) pass too.
+`Managed.generation` can: `start_managed` bumps it and hands the number to its supervisor, and an
+exit whose number is no longer the record's is logged and dropped without touching anything.
+Measured: 1 run in 2 failed before, 7 runs in a row pass after (the storm suite's own four
+interleavings), and the other eight lifecycle suites pass.
 
-The suite keeps a line of diagnosis for the next time: on failure it prints the dump's
-`desired` and `status` for the apps that are not online, because "left behind because its wish
-was `stopped`" and "started and died" are different bugs and the table alone cannot tell them
-apart. That line is what identified this one.
+The suite prints the dump's `desired` and `status` for apps that are not online when it fails,
+because "left behind because its wish was `stopped`" and "started and died" are different bugs and
+the table alone cannot tell them apart. That line is what identified both of the last two findings.
 
 ## An option that is stored and never read
 
-The `compression_level` finding (refused rather than stored, above) is one instance of a shape,
-so the whole `start` option surface was swept for it: every name `pm3 start --help` lists, traced
-to the field it sets, and then measured by its *effect* rather than by the field being read. All
-twenty reach one, and the ten whose effect a person can see are now pinned:
+`compression_level` (refused rather than stored, above) is one instance of a shape, so the whole
+`start` option surface was swept for it: every name `pm3 start --help` lists, traced to the field it
+sets, and measured by its *effect* rather than by the field being read. All twenty reach one, and
+the ten whose effect a person can see are pinned:
 
 | option | effect measured |
 | --- | --- |
 | `--cwd` | a relative file the app writes lands in the app's directory |
 | `--log-date-format` | the out log line carries the rendered date |
 | `--time` | the out log line carries an ISO timestamp |
-| `--merge-logs` | stderr reaches the *out* file, and the error log stays empty; the control (no flag) keeps them apart |
+| `--merge-logs` | stderr reaches the *out* file, the error log stays empty; the control keeps them apart |
 | `--stop-exit-codes 0` | `exit 0` is a clean stop: `stopped`, restarts 0 |
 | `--no-autorestart` | `stopped` and not relaunched, restarts 0 |
 | `--interpreter-args` | `sh -x` writes its trace to the error log |
 | `--node-args` | the same, by alias |
-| `logs --timestamp` | a line written *after* the tail carries `YYYY-MM-DD-HH:mm:ss `, a custom `--timestamp=HH:mm:ss` is honoured |
+| `logs --timestamp` | a line written *after* the tail carries `YYYY-MM-DD-HH:mm:ss `, a custom format is honoured |
 | `logs --raw` | the `id|name |` prefix is dropped |
 
-Two measurements in this sweep were mine and wrong, both from reading the wrong lines: `logs
---timestamp` "does nothing" was the *tail* (PM2 7.1.3's `printLogs` takes the format and never
-uses it — `lib/API/LogManagement.js:260`, and the stream path at `lib/API/Log.js:163` does use
-it, which pm3 matches exactly), and `--merge-logs` "loses stderr" was an app that never wrote to
-stderr. The suite pins the corrected behaviour, including the tail/stream difference.
+`logs --timestamp` decorates the stream and not the tail, exactly as PM2 7.1.3 does:
+`printLogs` takes the format and never uses it (`lib/API/LogManagement.js:260`) while the stream
+path does use it (`lib/API/Log.js:163`). Two `logs` options PM2 accepts are refused by pm3 with
+`unknown option` — `--json`, `--format` (`--highlight` too): loud, not quiet, and in Limitations.
 
-Two `logs` options PM2 accepts are refused by pm3 with `unknown option`: `--json` and `--format`
-(`--highlight` too). A refusal names the option and exits 1, which is the honest form for
-something not implemented rather than the quiet form, so they are not a finding — they are in
-Limitations.
-
-`scripts/test-option-effects.sh` is the guard. Reverse-verified by building a binary that parses
-`--merge-logs` and drops it (`app.merge_logs = false`):
-
-```
-wait_until: still false after 15347ms: grep -q err-line …/logs/m-out.log
-FAIL: --merge-logs: stderr did not reach the out log
-```
+`scripts/test-option-effects.sh` is the guard. Reverse-verified with a binary that parses
+`--merge-logs` and drops it: `wait_until: still false after 15347ms: grep -q err-line …/m-out.log`,
+`FAIL: --merge-logs: stderr did not reach the out log`.
 
 ## A start that cannot work, and a restart of a script that is gone
 
-Three shapes, all measured against PM2 7.1.3 first:
+Three shapes, measured against PM2 7.1.3 first:
 
 | what was run | PM2 7.1.3 | pm3, before |
 | --- | --- | --- |
 | `pm2 start ./dir` | exit 0, app `errored` | exit 0, `started d (pm_id 0)`, app `errored` |
 | `pm2 start ./noexec.sh` (mode 644) | exit 0, app `errored` | exit 0, `started ne (pm_id 1)` |
-| script deleted, then `pm2 restart a` | exit 0, app `errored` | exit 0, `restarted 1 process(es)`, app `errored` after sixteen restarts |
+| script deleted, then `pm2 restart a` | exit 0, app `errored` | exit 0, `restarted 1 process(es)`, `errored` after sixteen restarts |
 
-The first version of this check only looked when the interpreter was `none`, and it never
-fired for the directory: the default interpreter for an extension-less path is `node`, so
-`pm3 start ./dir` was being started as `node <dir>`, which cannot work either. Measured after
-the first attempt, which is how the check came to look at the *kind* of the path whatever the
-interpreter is.
+`daemon/resolve.mbt` `resolve_start_spec` now refuses `Script is a directory: <path>` whatever the
+interpreter is (the default for an extension-less path is `node`, so `pm3 start ./dir` was being
+run as `node <dir>`), and `Script is not executable: <path> (chmod +x it, or name an interpreter
+with --interpreter)` only when the script is exec'd directly. Nothing is recorded for a refused
+start.
 
-`daemon/resolve.mbt` `resolve_start_spec` now refuses:
-
-- `Script is a directory: <path>` — no interpreter can run one, so this is not conditional.
-- `Script is not executable: <path> (chmod +x it, or name an interpreter with --interpreter)`
-  — only when the script is exec'd directly, because a pinned interpreter reads the file
-  itself and its mode does not matter. The control case is in the suite: a 644 file with
-  `--interpreter sh` still starts, and an executable file with `--interpreter none` starts.
-
-Nothing is recorded for a refused start — measured, `pm3 list --json` holds zero apps after
-both refusals — because a record that can never come online is a row the operator has to
-delete by hand.
-
-`restart` resolves the specification of every target before it stops anything
-(`daemon/daemon.mbt`, the `restart` arm). What can run is restarted and what cannot is named:
+`restart` resolves every target before it stops anything: what can run is restarted, what cannot is
+named, and the exit code is 1.
 
 ```
 $ pm3 restart all            # three apps, one with its script deleted
 pm3: restarted 2 process(es); could not restart b: Script not found: /tmp/…/b.sh
-$ echo $?
-1
-$ pm3 restart b
-pm3: could not restart b: Script not found: /tmp/…/b.sh
-$ echo $?
-1
 ```
 
-The app whose script is gone keeps running on the pid it had. PM2 stops it and restarts into
-`errored`; refusing to touch it costs nothing and keeps a service that is still serving,
-which is the one part of this that is a deliberate difference rather than a fix in the
-answer's wording (it is in the README's differences table with the rest).
+The app whose script is gone keeps running on the pid it had — PM2 stops it and restarts into
+`errored`, and throwing away a process that is still serving to reach a row that says `errored` is
+the loss, not the fix. That part is a deliberate difference, in the README table with the rest.
 
-`scripts/test-start-refusals.sh` holds all five cases: the directory, the 644 file with
-`--interpreter none`, the executable control, `restart all` with a broken target, and
-`restart a` for the broken one. Reverse-verified against `/tmp/pm3bin/head31`:
-`FAIL: a directory: exit 0 (wanted 1) — started d (pm_id 0)`.
+`scripts/test-start-refusals.sh` holds all five cases. Reverse-verified against the pre-fix
+binary: `FAIL: a directory: exit 0 (wanted 1) — started d (pm_id 0)`.
 
 ## dump.json is written atomically, and the lock is not
 
