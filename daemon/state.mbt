@@ -60,6 +60,9 @@ pub struct Managed {
 ///|
 /// Everything the daemon knows.
 pub struct DaemonState {
+  /// Whether the last dump write failed, so the daemon log says it once rather than on every
+  /// `save`: a full disk changes state on every stop and every start.
+  mut dump_write_failed : Bool
   mut apps : Map[Int32, Managed]
   mut next_id : Int32
   /// Cleared by `pm3 kill`; the accept loop then returns and the daemon exits.
@@ -127,6 +130,7 @@ pub fn DaemonState::new(
   config_source : @pm3.ConfigSource,
 ) -> DaemonState {
   {
+    dump_write_failed: false,
     apps: Map([]),
     next_id: 0,
     running: true,
@@ -376,5 +380,23 @@ pub async fn DaemonState::save(self : DaemonState) -> Unit {
   // 36709 of 548 000 reads (6.7%) got 0 bytes. A client that reads the empty window
   // budgets the 5s default instead of the sum of the graces, which is how a working
   // `stop all` gets reported as a wedged daemon.
-  write_file_atomic(@pm3.pm3_dump_path(), text, permission=0o600)
+  let saved = write_file_atomic(@pm3.pm3_dump_path(), text, permission=0o600)
+  // Said once per change of state, and not once per attempt: measured on a full tmpfs,
+  // `pm3 start b` answered `started b (pm_id 1)` with exit 0 while the dump on disk still listed
+  // only `a`, and the daemon log said nothing at all — the record would have been lost by a crash
+  // and nobody was told. The answer stays as it is (the process really did start); what changes is
+  // that the daemon's own log names the stale file until a save works again.
+  if saved {
+    if self.dump_write_failed {
+      self.dump_write_failed = false
+      daemon_log(
+        "writes to \{@pm3.pm3_dump_path()} work again; the process list on disk is current",
+      )
+    }
+  } else if !self.dump_write_failed {
+    self.dump_write_failed = true
+    daemon_log(
+      "could not write \{@pm3.pm3_dump_path()}: the process list on disk is stale, and `resurrect` will restore what it last held",
+    )
+  }
 }

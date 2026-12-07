@@ -837,6 +837,41 @@ The suite prints the dump's `desired` and `status` for apps that are not online 
 because "left behind because its wish was `stopped`" and "started and died" are different bugs and
 the table alone cannot tell them apart. That line is what identified both of the last two findings.
 
+## A process list that could not be written said nothing
+
+`write_file_atomic` swallowed its own failure, and `DaemonState::save` ignored the result. Measured
+on a 2 MiB tmpfs filled to the last byte:
+
+```
+$ pm3 start b
+started b (pm_id 1)        exit 0
+$ pm3 list --json          b online
+$ json of dump.json        ["a"]      ← the record never reached the disk
+$ grep -c "could not write" pm3.log
+0                          ← and nothing said so
+```
+
+The app really had started, so the answer is not a lie about the process — but the file `pm3
+resurrect` reads was a state behind, and a crash or a reboot at that moment would have lost the
+record of an app that was running. The same is true of every state change while the disk is full,
+and a full disk changes state twice per stop and start.
+
+`write_file_atomic` answers `Bool` now, and `save` says it in the daemon log — **once** per
+stretch, with a matching line when writes work again, because a save happens on every state change
+and a per-attempt line would be a flood:
+
+```
+could not write …/dump.json: the process list on disk is stale, and `resurrect` will restore what it last held
+writes to …/dump.json work again; the process list on disk is current
+```
+
+Measured: three starts against a full disk produce one line, freeing the space produces one
+recovery line and a current dump. `scripts/test-disk-full.sh` gained the phase — it mounts a
+second tmpfs for the state directory, because the dump has to sit on the full filesystem for this
+to be the question at all — and asserts the report, its once-ness, that the stale copy is stale,
+and the recovery. Reverse-verified against `a911adb`: `FAIL: a dump that could not be written was
+not reported`.
+
 ## A request character on a read boundary was lost in silence
 
 The daemon read a request line in 4096-byte chunks and decoded each chunk as it arrived. Measured

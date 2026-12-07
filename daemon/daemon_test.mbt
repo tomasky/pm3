@@ -516,13 +516,13 @@ async test "writing a state file never leaves it empty" {
   // The old content stays readable until the new content replaces it: reading
   // between the write and the rename must still see the old file, because the
   // rename is the only step that touches the name.
-  @daemon.write_file_atomic(path, "1111")
+  assert_true(@daemon.write_file_atomic(path, "1111"))
   @fs.write_file(path, "old", create_mode=@fs.CreateOrTruncate) catch {
     _ => ()
   }
   let seen = @fs.read_file(path).text() catch { _ => "" }
   assert_eq(seen, "old")
-  @daemon.write_file_atomic(path, "2222")
+  assert_true(@daemon.write_file_atomic(path, "2222"))
   assert_eq(@fs.read_file(path).text() catch { _ => "" }, "2222")
   // No temporary left behind either: one would make a later `rename` look like
   // it had lost a race it never entered.

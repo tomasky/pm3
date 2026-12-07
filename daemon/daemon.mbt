@@ -1484,15 +1484,19 @@ pub async fn run_daemon() -> Unit {
     // Atomic: `O_TRUNC` then write leaves an empty file between the two steps,
     // and an empty `daemon.port` reads as "no daemon" — a client that looks then
     // spawns a second one. See `write_file_atomic`.
-    write_file_atomic(
-      @pm3.pm3_port_path(),
-      state.port.to_string(),
-      permission=0o600,
+    ignore(
+      write_file_atomic(
+        @pm3.pm3_port_path(),
+        state.port.to_string(),
+        permission=0o600,
+      ),
     )
-    write_file_atomic(
-      @pm3.pm3_pid_path(),
-      pm3_getpid().to_string(),
-      permission=0o600,
+    ignore(
+      write_file_atomic(
+        @pm3.pm3_pid_path(),
+        pm3_getpid().to_string(),
+        permission=0o600,
+      ),
     )
     // The daemon's own log is redirected stderr, so it is created by the
     // redirect rather than by `write_file_atomic`; it gets the same mode as

@@ -106,7 +106,7 @@ pub async fn write_file_atomic(
   path : String,
   text : String,
   permission~ : Int32 = 0o600,
-) -> Unit {
+) -> Bool {
   temp_seq.val = temp_seq.val + 1
   let temp = "\{path}.tmp.\{pm3_getpid()}.\{temp_seq.val}"
   let written = try {
@@ -123,4 +123,7 @@ pub async fn write_file_atomic(
       _ => ()
     }
   }
+  // Answered rather than swallowed: a caller whose file is the process list has to be able to
+  // say that the copy on disk is stale.
+  written
 }

@@ -172,7 +172,7 @@ pub async fn which(String) -> String?
 
 pub async fn which_runtime(String) -> String?
 
-pub async fn write_file_atomic(String, String, permission? : Int32) -> Unit
+pub async fn write_file_atomic(String, String, permission? : Int32) -> Bool
 
 // Errors
 
@@ -207,6 +207,7 @@ pub fn DaemonProc::not_equal(Self, Self) -> Bool
 pub fn DaemonProc::to_repr(Self) -> @debug.Repr
 
 pub struct DaemonState {
+  mut dump_write_failed : Bool
   mut apps : Map[Int32, Managed]
   mut next_id : Int32
   mut running : Bool

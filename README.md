@@ -1053,6 +1053,10 @@ purpose](#where-pm3-differs-from-pm2-on-purpose) instead.
   finished, so the second wait could only time out. Now `kill_timeout = 10000`
   answers in 10131ms and `0` in 105ms, and `scripts/test-halt-budget.sh` holds both
   ends: not less than the grace period asked for, and not twice it.
+- **A dump write that fails is named in the daemon log**, once, and again when it works:
+  measured on a full disk, `pm3 start` still answers `started` (the process did start) while
+  `dump.json` is a state behind, and the log says `could not write …/dump.json: the process list
+  on disk is stale`. `scripts/test-disk-full.sh` holds both lines.
 - **There is nothing to save: the list is written on every state change.** `pm3 save`
   exists for a script that wants the write to have happened *now*, not because the list
   would otherwise be lost. Measured, 20 apps each with its own `env`: `pm3 kill` → dump

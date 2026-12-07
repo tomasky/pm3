@@ -131,7 +131,66 @@ grep -oE "work again \([0-9]+ bytes were dropped" "$PM3_HOME/pm3.log" |
 status=$(status_of f1)
 [ "$status" = "online" ] || fail "f1 is '$status' after recovering from a full disk"
 
+# 3. The process list itself. The dump lives in PM3_HOME, which is not the tmpfs unless the
+#    whole home is; here the state directory is on the real disk, so this phase fills the tmpfs
+#    with a second mount and points PM3_HOME at it for a fresh daemon — the same full disk, with
+#    the one file that decides what `resurrect` brings back.
+#
+#    Measured before this: `pm3 start b` answered `started b (pm_id 1)` with exit 0 while the dump
+#    on disk still listed only `a`, and the daemon log said nothing at all.
 "$PM3" kill >/dev/null 2>&1 || true
 wait_for_no_daemon || fail "pm3 kill left a daemon behind"
 
-echo "OK: a full log disk drops lines, names the drop, and the daemon keeps supervising"
+$SUDO umount "$mnt" 2>/dev/null || true
+state_mnt="$work/state-disk"
+mkdir -p "$state_mnt" || fail "cannot make $state_mnt"
+$SUDO mount -t tmpfs -o size=1m tmpfs "$state_mnt" 2>/dev/null || {
+  echo "SKIP: could not mount a second tmpfs for the state directory"
+  exit 0
+}
+$SUDO chmod 700 "$state_mnt"
+export PM3_HOME="$state_mnt/home"
+mkdir -p "$PM3_HOME"
+cat >"$work/idle-$$.sh" <<'EOS'
+#!/bin/sh
+exec sleep 300
+EOS
+chmod 755 "$work/idle-$$.sh"
+"$PM3" start "$work/idle-$$.sh" --name keep >/dev/null 2>&1 || fail "could not start keep"
+wait_until 15000 status_is keep online || fail "keep did not come online"
+# Fill it to the last byte: anything less and the small dump still fits, which is how the first
+# version of this measurement "passed".
+$SUDO dd if=/dev/zero of="$state_mnt/filler" bs=1k count=2048 2>/dev/null || true
+"$PM3" start "$work/idle-$$.sh" --name lost1 >/dev/null 2>&1 || fail "the start failed outright"
+"$PM3" start "$work/idle-$$.sh" --name lost2 >/dev/null 2>&1 || fail "the start failed outright"
+wait_until 15000 grep -q "could not write" "$PM3_HOME/pm3.log" ||
+  fail "a dump that could not be written was not reported — $(tail -2 "$PM3_HOME/pm3.log")"
+saves=$(grep -c "could not write" "$PM3_HOME/pm3.log")
+[ "$saves" -eq 1 ] || fail "the stale dump was reported $saves times; it should be said once"
+dump=$(python3 - "$PM3_HOME/dump.json" <<'PY'
+import json, sys
+print(",".join(a["name"] for a in json.load(open(sys.argv[1]))))
+PY
+)
+echo "$dump" | grep -q "keep" || fail "the dump lost the app that was there before the disk filled"
+echo "$dump" | grep -q "lost1" && fail "the dump claims a record it could not have written"
+echo "  a dump that could not be written: reported once, and the disk copy is stale"
+
+$SUDO rm -f "$state_mnt/filler"
+"$PM3" delete lost1 >/dev/null 2>&1 || true
+wait_until 15000 grep -q "work again" "$PM3_HOME/pm3.log" ||
+  fail "the recovery of the dump was not reported — $(tail -2 "$PM3_HOME/pm3.log")"
+dump=$(python3 - "$PM3_HOME/dump.json" <<'PY'
+import json, sys
+print(",".join(a["name"] for a in json.load(open(sys.argv[1]))))
+PY
+)
+echo "$dump" | grep -q "lost2" || fail "the dump is still stale after the space came back: $dump"
+echo "  after the space came back: one recovery line and a current dump"
+
+"$PM3" kill >/dev/null 2>&1 || true
+wait_for_no_daemon || fail "pm3 kill left a daemon behind"
+$SUDO umount "$state_mnt" 2>/dev/null || true
+
+echo "OK: a full log disk drops lines, names the drop, and the daemon keeps supervising; a dump"
+echo "    that cannot be written is named once and recovers"
