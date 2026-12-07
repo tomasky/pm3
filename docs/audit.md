@@ -848,6 +848,24 @@ wait_until: still false after 15151ms: grep -q the daemon is gone …/watch.err
 FAIL: the stream never said the daemon was gone
 ```
 
+## Scale knobs that were measured and then removed
+
+`test-kill-under-load` grew a `PM3_TEST_TRIALS` knob, and the obvious next step was
+`PM3_TEST_APPS` for `test-many-apps`. Both were dropped after measuring what more scale buys:
+
+| raised to | result |
+| --- | --- |
+| `PM3_TEST_TRIALS=8`, two runs (16 interleavings) | all pass, nothing the four trials do not find |
+| `PM3_TEST_CLIENTS=16` | all pass, still one daemon |
+| `PM3_TEST_FLOOD=400` | the daemon holds its 128-connection cap and refuses 272 — the designed behaviour, not a defect |
+
+The storm failures this audit found were caught on trials 1 and 3 of 4, at twenty apps. Twenty is
+also the size PM2's own examples use and the size at which every race in this document appeared,
+so it is the ceiling the suites are written at, and the two knobs that remain
+(`PM3_TEST_CLIENTS`, `PM3_TEST_FLOOD`) are there because their subject *is* the number: clients
+racing for one daemon, connections against the cap. A suite should pin what is known, not buy
+insurance against what is not.
+
 ## A command that was slow enough to be sent twice
 
 `pm3 delete a` issued while `restart all` held the app lock answered `no such process` for an

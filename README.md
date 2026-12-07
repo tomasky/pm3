@@ -136,12 +136,11 @@ The suites, by what they hold:
 | the process list | `many-apps`, `long-names` |
 | logs | `logs-tail`, `cron-rotate`, `compress-atomicity`, `disk-full`, `out-file-warnings` |
 
-Three suites take their scale from the environment, so the run stays affordable on every commit
-and a nightly can buy more coverage for the same code: `PM3_TEST_CLIENTS` (`concurrent-start`,
-8 clients), `PM3_TEST_FLOOD` (`connection-flood`, 200 connections) and `PM3_TEST_TRIALS`
-(`kill-under-load`, 4 storm interleavings — the failures this audit found were caught on trials 1
-and 3 of 4). A value that is not a positive number falls back to the default rather than running
-nothing.
+Two suites take their scale from the environment, and only because their subject *is* the number:
+`PM3_TEST_CLIENTS` (`concurrent-start`, 8 clients racing for one daemon) and `PM3_TEST_FLOOD`
+(`connection-flood`, 200 connections against the daemon's 128-connection cap). Both defaults are
+the sizes that are measured; raising them bought nothing when it was tried, and everything else in
+these suites is fixed at the size its finding was made at.
 
 Each script carries, at the top, the failure that produced it and what each half of it is
 for — most with the number that was wrong before the fix, because that number is the reason

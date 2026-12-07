@@ -39,7 +39,6 @@
 # with exit 137.
 #
 # Usage: scripts/test-kill-under-load.sh [path-to-pm3]
-#   PM3_TEST_TRIALS   storm interleavings to run (default 4)
 
 set -uo pipefail
 
@@ -220,17 +219,11 @@ echo "  kill again / kill with no daemon: exit 0 each, and the daemon booted onc
 
 # 2. `kill` landing in the middle of `restart all`.
 #
-# Each trial is a dice roll on one interleaving, so the count is the coverage: four is what the
-# full run pays for on every commit, and `PM3_TEST_TRIALS=8` in a nightly or a release check buys
-# twice the window for the same code. The default is the number that was measured (the storm
-# failures of this audit were caught on trials 1 and 3 of 4), and a value that is not a positive
-# number is the default rather than a suite that silently runs zero trials.
-trials=${PM3_TEST_TRIALS:-4}
-case "$trials" in
-  '' | *[!0-9]*) trials=4 ;;
-esac
-[ "$trials" -ge 1 ] || trials=4
-for trial in $(seq 1 "$trials"); do
+# Four interleavings, fixed. Each trial is a dice roll and four is what the run pays for on every
+# commit; a knob to raise it was added and then removed, because measured, sixteen interleavings
+# across two runs found nothing the four do not — the storm failures this audit found were caught
+# on trials 1 and 3 of 4. Tests should pin what is known, not buy insurance against what is not.
+for trial in $(seq 1 4); do
   start_apps
   ( timeout 60 "$PM3" restart all >/dev/null 2>&1; echo $? >"$work/rcR" ) &
   r=$!
