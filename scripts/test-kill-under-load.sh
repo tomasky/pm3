@@ -237,14 +237,8 @@ for trial in $(seq 1 4); do
   if [ "$dl" -ge 1 ]; then
     # A daemon is answering: the table has to name what runs.
     "$PM3" list --json >"$work/table.json" 2>/dev/null || fail "trial $trial: pm3 list failed"
-    python3 - "$work/table.json" "$trial" <<'PY' || fail "trial $2: the table does not match what is running"
-import json, os, sys
-apps = json.load(open(sys.argv[1]))
-for a in apps:
-    alive = bool(a["pid"]) and os.path.isdir("/proc/%d" % a["pid"])
-    assert (a["status"] == "online") == alive, (
-        "%s: status=%s pid=%s alive=%s" % (a["name"], a["status"], a["pid"], alive))
-PY
+    problem=$(table_matches_processes "$work/table.json") ||
+      fail "trial $trial: the table does not match what is running — $problem"
   fi
   kill_everything
 done

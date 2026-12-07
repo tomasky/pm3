@@ -118,13 +118,8 @@ wait "$s" || fail "the concurrent stop all failed"
 wait "$r" || fail "the concurrent restart all failed"
 sleep 2
 "$PM3" list --json >"$work/table.final.json" 2>/dev/null || fail "pm3 list --json failed at the end"
-python3 - "$work/table.final.json" <<'PY' || fail "after a concurrent stop/restart the table does not match what is running"
-import json, os, sys
-apps = json.load(open(sys.argv[1]))
-for a in apps:
-    alive = bool(a["pid"]) and os.path.isdir(f"/proc/{a['pid']}")
-    assert (a["status"] == "online") == alive, f"{a['name']}: status={a['status']} but alive={alive}"
-PY
+problem=$(table_matches_processes "$work/table.final.json") ||
+  fail "after a concurrent stop/restart the table does not match what is running — $problem"
 echo "  a concurrent stop/restart left a table that matches what is running"
 
 "$PM3" doctor >/dev/null 2>&1 || fail "doctor reports a problem after the concurrent commands"

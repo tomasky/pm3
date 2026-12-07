@@ -229,3 +229,32 @@ cleanup_work() {
   pkill -9 -f "$work" 2>/dev/null || true
   rm -rf "$work" 2>/dev/null || true
 }
+
+# --- the process table against /proc ----------------------------------------
+
+# A row that says `online` must name a pid that exists, and a row whose pid is gone must not
+# say `online`. Prints the first disagreement and returns 1; prints nothing and returns 0 when
+# the table matches. Three suites carried their own copy of this Python before, each slightly
+# different — and the one that read a single sample of a cycling status failed under load — so
+# it lives here once.
+#
+# `settled` treats `launching` and `stopping` as "not an answer yet" rather than as a
+# disagreement, for a caller that polls it; the default mode is the final check.
+table_matches_processes() {
+  local json=${1:?table_matches_processes needs a list --json file}
+  local mode=${2:-final}
+  python3 - "$json" "$mode" <<'PY'
+import json, os, sys
+
+apps = json.load(open(sys.argv[1]))
+mode = sys.argv[2]
+for a in apps:
+    if mode == "settled" and a["status"] not in ("online", "stopped", "errored"):
+        print("%s: %s (in flight)" % (a["name"], a["status"]))
+        sys.exit(1)
+    alive = bool(a["pid"]) and os.path.isdir("/proc/%d" % a["pid"])
+    if (a["status"] == "online") != alive:
+        print("%s: status=%s pid=%s alive=%s" % (a["name"], a["status"], a["pid"], alive))
+        sys.exit(1)
+PY
+}

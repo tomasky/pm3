@@ -130,16 +130,7 @@ storm() {
 # mistake twice already in this audit, a fixed sample of a cycling value.
 settled_table() {
   "$PM3" list --json >"$work/table.json" 2>/dev/null || return 1
-  python3 - "$work/table.json" <<'PY'
-import json, os, sys
-apps = json.load(open(sys.argv[1]))
-for a in apps:
-    if a["status"] not in ("online", "stopped", "errored"):
-        sys.exit(1)  # in flight: not an answer yet
-    alive = bool(a["pid"]) and os.path.isdir("/proc/%d" % a["pid"])
-    if (a["status"] == "online") != alive:
-        sys.exit(1)
-PY
+  table_matches_processes "$work/table.json" settled >/dev/null
 }
 
 check_table() {
