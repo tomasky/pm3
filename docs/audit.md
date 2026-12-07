@@ -747,6 +747,42 @@ already spent — and six seconds later it has spent that one too
 (`errored restarts=3 unstable=2`). A limit that only `pm3 delete` could clear would
 turn an automatic restart cap into manual data loss.
 
+## A command that was slow enough to be sent twice
+
+`pm3 delete a` issued while `restart all` held the app lock answered `no such process` for an
+app that existed — and deleted it. The daemon log, instrumented for one command, showed two
+requests:
+
+```
+DEBUG delete args=[a] apps=1 missing=[] table=[a, b, c]
+DEBUG delete args=[a] apps=0 missing=[a] table=[b, c]
+```
+
+The client's no-answer loop (`client/ipc.mbt`) resends the request every 250ms so that a daemon
+that is *working* is not called dead. That is right for `list` and wrong for everything else: the
+first copy deleted the app, the queued copies arrived after it was gone, and the client printed
+whichever answer arrived first. Measured on the pre-fix binary: 4 of 6 runs printed
+`no such process`, and twice in a row the suite caught it on trial 1. A duplicated `restart` pays
+its grace twice, which is worse than a wrong answer.
+
+Two changes:
+
+- **Only a read is resent.** `is_read_only` covers `ping`, `version`, `list`, `describe`,
+  `get_logrotate` and `get_config`. For everything else the wait is unchanged — the log's
+  movement still tells a working daemon from a wedged one — and the one case that may be resent
+  is a daemon that has gone away, which the port file answers without a request.
+- **The first attempt gets a floor of 30s** for a command that changes state. The 5s default is
+  what made the delete give up: it was waiting out another command's shared grace, and with the
+  resend gone a small budget would have turned that wait into `accepted the connection and never
+  answered` for work that had been done. A floor, not a multiplication — `stop all` over twenty
+  apps already sums its own graces.
+
+`scripts/test-command-once.sh` is the guard: six deletes issued into a `restart all` of three
+apps with `--kill-timeout 3000`, each of which must answer `deleted 1 process(es)` and leave the
+app gone, plus a read during the same restart that still answers with three apps (the retry the
+fix must not have removed). Reverse-verified: the pre-fix binary fails on trial 1 or 2 of every
+run; the fixed one passes.
+
 ## A restart's old supervisor wrote over the record of the new one
 
 `scripts/test-kill-under-load.sh` failed in a full run: `resurrect` after the storm answered

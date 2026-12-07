@@ -562,6 +562,18 @@ fn call_budget_ms(request : @pm3.Request, apps : Array[@pm3.App]) -> Int32 {
 }
 
 ///|
+/// Whether repeating `cmd` costs nothing. A read may be resent after an unanswered attempt;
+/// anything that changes state may not, because the second copy is a second command.
+fn is_read_only(cmd : String) -> Bool {
+  cmd == @pm3.cmd_ping ||
+  cmd == @pm3.cmd_version ||
+  cmd == @pm3.cmd_list ||
+  cmd == @pm3.cmd_describe ||
+  cmd == @pm3.cmd_get_logrotate ||
+  cmd == @pm3.cmd_get_config
+}
+
+///|
 /// A failure that says the daemon was reached and not what was wrong with it.
 fn no_answer(port : Int32?) -> @pm3.Response {
   let at = match port {
@@ -584,7 +596,21 @@ pub async fn call(request : @pm3.Request) -> @pm3.Response {
   // Read before the attempt: after a spawn the file names the new daemon, and the
   // message below is about the one that did not answer.
   let port = read_port_file()
+  // A lifecycle command may have to wait for the app lock another command is holding — measured,
+  // `pm3 delete a` behind a `restart all` of three apps that ignore the signal waited out the
+  // shared grace, and the 5s default expired first. The answer was then lost with the
+  // connection and the command was sent again (see the resend rule below); with the resend gone
+  // the smaller budget would only turn that wait into "accepted the connection and never
+  // answered" for work that had been done. A floor, not a multiplication: `stop all` over
+  // twenty apps already sums its own graces and needs no help.
   let budget = call_budget_ms(request, dump_apps())
+  // `budget` stays what the command itself is expected to cost, and the loop below uses it to
+  // tell a working daemon from a wedged one. Only the first attempt gets the floor.
+  let first_budget = if is_read_only(request.cmd) || budget >= 30_000 {
+    budget
+  } else {
+    30_000
+  }
   // No `with_timeout_opt` around this. `try_call` bounds its own read and returns
   // a `Reach`, and wrapping it again only put the caller's cancellation in a race
   // with that bound — the caller won, the call returned nothing, and "nothing" was
@@ -592,7 +618,7 @@ pub async fn call(request : @pm3.Request) -> @pm3.Response {
   // against a port that accepted and never answered, two waits of ten seconds
   // learning the same thing twice.
   let started = @async.now()
-  match try_call(request, timeout_ms=budget) {
+  match try_call(request, timeout_ms=first_budget) {
     Reach::Answered(response) => response
     Reach::Silent => {
       // Connected, and then nothing. Two things look like this, and neither is an
@@ -614,33 +640,59 @@ pub async fn call(request : @pm3.Request) -> @pm3.Response {
       // the app's own `kill_timeout` plus slack.
       for _ in 0..<44 {
         @async.sleep(250)
-        match try_call(request, timeout_ms=250) {
-          Reach::Answered(response) => return response
-          // The daemon exited while we waited: its port file is gone, which is the
-          // one state where spawning is the right move.
-          Reach::Absent =>
-            if request.cmd == @pm3.cmd_kill {
-              return @pm3.Response::success("pm3 daemon shutting down")
-            } else {
-              start_daemon()
-              return match try_call(request, timeout_ms=budget) {
-                Reach::Answered(response) => response
-                _ =>
-                  @pm3.Response::failure(
-                    "cannot reach the pm3 daemon; read \{@pm3.pm3_daemon_log_path()}",
-                  )
+        // Resending a *read* is free; resending a lifecycle command is a second lifecycle
+        // command. Measured, `pm3 delete a` issued while `restart all` held the app lock
+        // retried on every pass, the first request deleted the app, and the queued copies
+        // answered `no such process` — so the client printed a failure for work that had been
+        // done (2 of 4 runs, the daemon log showing `apps=1` then `apps=0 missing=[a]` for one
+        // command). A `restart` duplicated this way pays its grace twice.
+        //
+        // So only a read is resent. For the others the wait is the same — the log's movement
+        // still tells a working daemon from a wedged one — and the answer, if it was lost with
+        // the connection, is an honest `no_answer` rather than a second execution.
+        let resent : @pm3.Response? = if is_read_only(request.cmd) {
+          match try_call(request, timeout_ms=250) {
+            Reach::Answered(response) => return response
+            // The daemon exited while we waited: its port file is gone, which is the
+            // one state where spawning is the right move.
+            Reach::Absent =>
+              if request.cmd == @pm3.cmd_kill {
+                return @pm3.Response::success("pm3 daemon shutting down")
+              } else {
+                start_daemon()
+                return match try_call(request, timeout_ms=budget) {
+                  Reach::Answered(response) => response
+                  _ =>
+                    @pm3.Response::failure(
+                      "cannot reach the pm3 daemon; read \{@pm3.pm3_daemon_log_path()}",
+                    )
+                }
               }
-            }
-          Reach::Silent => {
-            let now = @fs.file_size(log) catch { _ => mark }
-            if now == mark {
-              quiet = quiet + 1
-            } else {
-              // Any movement — growth, or a rotation that made it smaller — is the
-              // daemon doing something rather than nothing.
-              mark = now
-              quiet = 0
-            }
+            Reach::Silent => None
+          }
+        } else if read_port_file() is None {
+          // No daemon is listening: whatever it was doing died with it, so the work has to be
+          // sent again and this is the one case where that is true.
+          start_daemon()
+          return match try_call(request, timeout_ms=budget) {
+            Reach::Answered(response) => response
+            _ =>
+              @pm3.Response::failure(
+                "cannot reach the pm3 daemon; read \{@pm3.pm3_daemon_log_path()}",
+              )
+          }
+        } else {
+          None
+        }
+        if resent is None {
+          let now = @fs.file_size(log) catch { _ => mark }
+          if now == mark {
+            quiet = quiet + 1
+          } else {
+            // Any movement — growth, or a rotation that made it smaller — is the
+            // daemon doing something rather than nothing.
+            mark = now
+            quiet = 0
           }
         }
         // Two seconds without a line, and past the budget the request itself
