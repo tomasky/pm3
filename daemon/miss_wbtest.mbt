@@ -146,3 +146,34 @@ async test "a restart's stop keeps the app desired online" {
   ignore(begin_stop(state, managed))
   assert_eq(managed.app.desired_state, "stopped")
 }
+
+///|
+/// `pm3 kill`'s halt leaves `desired_state` alone.
+///
+/// Measured, this is a real 19-of-20: the halt used to write `stopped` for every app and then
+/// restore the snapshot from memory, and inside a `kill` the code after the batch may never run.
+/// A supervisor waking in that window wrote and saved `stopped` for itself, the daemon died
+/// before the restore could save `online` again, and the resurrect after the storm left that app
+/// out. A trace in the exit branch caught it as `TRACE a18 gen=1 cur=1 code=-2` — the app's own
+/// current supervisor, on its child's `SIGINT`.
+///
+/// So the invariant to hold is not "the value is restored afterwards" but "it was never written".
+/// The control is a plain `pm3 stop`, which does clear it.
+async test "a kill's halt never writes desired_state" {
+  let state = DaemonState::new(
+    @pm3.default_logrotate_config(),
+    @pm3.default_config_source(),
+  )
+  let online = state.add(@pm3.App::new("up", "/bin/true", []))
+  online.app.desired_state = @pm3.status_online
+  let stopped = state.add(@pm3.App::new("down", "/bin/true", []))
+  stopped.app.desired_state = @pm3.status_stopped
+  @async.with_task_group(_group => halt_all_managed(state, [online, stopped]))
+  assert_eq(online.app.desired_state, "online")
+  assert_eq(stopped.app.desired_state, "stopped")
+  // The restart's stop is marked so the supervisor leaves the record alone; nothing else is.
+  assert_true(online.restarting)
+  // The control: `pm3 stop` does write it.
+  ignore(begin_stop(state, online))
+  assert_eq(online.app.desired_state, "stopped")
+}

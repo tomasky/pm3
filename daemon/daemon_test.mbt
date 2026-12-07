@@ -131,7 +131,8 @@ async test "resolve_start_spec refuses a directory and a file it cannot exec" {
     Ok(_) => abort("expected a non-executable file to be rejected")
     Err(message) =>
       assert_eq(
-        message, "Script is not executable: " +
+        message,
+        "Script is not executable: " +
         path +
         " (chmod +x it, or name an interpreter with --interpreter)",
       )

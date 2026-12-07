@@ -151,7 +151,7 @@ async fn supervise(
   group : @async.TaskGroup[Unit],
   state : DaemonState,
   id : Int32,
-  generation : Int,
+  generation : Int32,
 ) -> Unit {
   while state.running {
     let managed = match state.get(id) {

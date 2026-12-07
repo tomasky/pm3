@@ -54,7 +54,7 @@ pub struct Managed {
   /// exit *after* the new `start_managed` has reset `restarting`, so the `restarting` test no
   /// longer recognised it, and the exit path wrote `desired_state = stopped` over a start that
   /// had just happened — `resurrect` then brought back 19 of 20 with nothing naming the one.
-  mut generation : Int
+  mut generation : Int32
 }
 
 ///|
