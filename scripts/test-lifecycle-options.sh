@@ -166,6 +166,34 @@ grep -q '^B=2$' "$work"/seen.* ||
   fail "--env at restart dropped a variable the app already had: $(seen)"
 echo "  restart --env A=9: the app runs with A=9 and B=2"
 
+# 8. The rest of `--env`'s contract, pinned so a later change cannot make it mean something else:
+#    an empty value sets an empty string (it does not delete the variable), a word without `=`
+#    is refused, and the only way to drop a variable is a new record — `delete` then `start`.
+# Before the restart, not after: the restarted app can write its file before the `rm` runs, and
+# the check would then wait for something it had just deleted.
+rm -f "$work"/seen.*
+"$PM3" restart e --env B= >/dev/null 2>&1 || fail "restart --env B= failed"
+wait_until 15000 env_written || fail "e did not write its environment after --env B="
+grep -q '^B=$' "$work"/seen.* ||
+  fail "--env B= did not set an empty value: $(seen)"
+grep -q '^A=9$' "$work"/seen.* || fail "--env B= disturbed A: $(seen)"
+echo "  --env B= sets an empty value and keeps the rest"
+
+out=$("$PM3" restart e --env NOEQUALS 2>&1)
+rc=$?
+[ "$rc" -eq 1 ] || fail "a --env without '=' exited $rc (wanted 1)"
+echo "$out" | grep -q "expects KEY=VALUE" ||
+  fail "a --env without '=' was not explained: $(echo "$out" | head -1)"
+echo "  --env without '=' is refused with its reason"
+
+"$PM3" delete e >/dev/null 2>&1 || fail "could not delete e"
+rm -f "$work"/seen.*
+"$PM3" start "$work/showenv.sh" --name e --env A=1 >/dev/null 2>&1 || fail "could not restart e fresh"
+wait_until 15000 env_written || fail "the fresh e did not write its environment"
+grep -q '^B=' "$work"/seen.* && fail "a fresh record still carried B: $(seen)"
+grep -q '^A=1$' "$work"/seen.* || fail "the fresh record lost A=1: $(seen)"
+echo "  dropping a variable: delete then start, and B is gone"
+
 "$PM3" kill >/dev/null 2>&1 || true
 sleep 0.5
 echo "OK: restart applies its options, --env merges, and an unknown option or target is a failure" \

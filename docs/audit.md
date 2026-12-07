@@ -775,10 +775,19 @@ restart must leave `A=9` **and** `B=2` there. Reverse-verified against `a911adb`
 FAIL: --env at restart dropped a variable the app already had: A=9
 ```
 
-Two of this check's own first drafts were wrong, both worth recording: the app read its output
-path from the environment (so the replace hid the failure as "it never wrote anything"), and the
-wait was written `wait_until 15000 test -n "$(seen)"`, where the substitution expands once before
-polling and the predicate is a constant. The predicate is a function now.
+Three of this check's own first drafts were wrong, all worth recording: the app read its output
+path from the environment (so the replace hid the failure as "it never wrote anything"); the wait
+was written `wait_until 15000 test -n "$(seen)"`, where the substitution expands once before
+polling and the predicate is a constant; and the `rm -f` of the previous round's file came *after*
+the restart, so it deleted what the restarted app had already written and the check waited for it
+until the 15s timeout. The predicate is a function and the file is removed before the command now.
+
+The rest of `--env`'s contract is pinned by the same suite, because each of these is a place a
+later refactor could quietly change the meaning: `--env B=` sets an empty value (`B=` in the
+process environment, and the other variables survive); a word without `=` is refused with
+`pm3: --env expects KEY=VALUE` and exit 1; and dropping a variable has one route — `pm3 delete`
+then `pm3 start`, which is a new record.
+
 
 ## A log file that is gone was dropped from the answer
 

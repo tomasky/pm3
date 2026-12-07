@@ -632,7 +632,7 @@ resurrected 1 process(es)
 | `--cron-restart <pattern>` | Restart the app in place when this five-field cron pattern matches (`'0 3 * * *'`) |
 | `--time` | Prefix every log line with PM2's default `YYYY-MM-DDTHH:mm:ss` timestamp |
 | `--log-date-format <fmt>` | Custom `moment`-style timestamp prefix for log lines (wins over `--time`) |
-| `-e`, `--env KEY=VALUE` | Set an environment variable (repeatable). On `restart` the variables merge into the ones the app already has — they do not replace them |
+| `-e`, `--env KEY=VALUE` | Set an environment variable (repeatable). On `restart` the variables merge into the ones the app already has — they do not replace them. `--env B=` sets an empty value; it does not delete. To drop a variable, `pm3 delete` the app and start it again, which makes a new record |
 
 ## Terminal colors
 
