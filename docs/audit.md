@@ -747,6 +747,58 @@ already spent — and six seconds later it has spent that one too
 (`errored restarts=3 unstable=2`). A limit that only `pm3 delete` could clear would
 turn an automatic restart cap into manual data loss.
 
+## A start that cannot work, and a restart of a script that is gone
+
+Three shapes, all measured against PM2 7.1.3 first:
+
+| what was run | PM2 7.1.3 | pm3, before |
+| --- | --- | --- |
+| `pm2 start ./dir` | exit 0, app `errored` | exit 0, `started d (pm_id 0)`, app `errored` |
+| `pm2 start ./noexec.sh` (mode 644) | exit 0, app `errored` | exit 0, `started ne (pm_id 1)` |
+| script deleted, then `pm2 restart a` | exit 0, app `errored` | exit 0, `restarted 1 process(es)`, app `errored` after sixteen restarts |
+
+The first version of this check only looked when the interpreter was `none`, and it never
+fired for the directory: the default interpreter for an extension-less path is `node`, so
+`pm3 start ./dir` was being started as `node <dir>`, which cannot work either. Measured after
+the first attempt, which is how the check came to look at the *kind* of the path whatever the
+interpreter is.
+
+`daemon/resolve.mbt` `resolve_start_spec` now refuses:
+
+- `Script is a directory: <path>` — no interpreter can run one, so this is not conditional.
+- `Script is not executable: <path> (chmod +x it, or name an interpreter with --interpreter)`
+  — only when the script is exec'd directly, because a pinned interpreter reads the file
+  itself and its mode does not matter. The control case is in the suite: a 644 file with
+  `--interpreter sh` still starts, and an executable file with `--interpreter none` starts.
+
+Nothing is recorded for a refused start — measured, `pm3 list --json` holds zero apps after
+both refusals — because a record that can never come online is a row the operator has to
+delete by hand.
+
+`restart` resolves the specification of every target before it stops anything
+(`daemon/daemon.mbt`, the `restart` arm). What can run is restarted and what cannot is named:
+
+```
+$ pm3 restart all            # three apps, one with its script deleted
+pm3: restarted 2 process(es); could not restart b: Script not found: /tmp/…/b.sh
+$ echo $?
+1
+$ pm3 restart b
+pm3: could not restart b: Script not found: /tmp/…/b.sh
+$ echo $?
+1
+```
+
+The app whose script is gone keeps running on the pid it had. PM2 stops it and restarts into
+`errored`; refusing to touch it costs nothing and keeps a service that is still serving,
+which is the one part of this that is a deliberate difference rather than a fix in the
+answer's wording (it is in the README's differences table with the rest).
+
+`scripts/test-start-refusals.sh` holds all five cases: the directory, the 644 file with
+`--interpreter none`, the executable control, `restart all` with a broken target, and
+`restart a` for the broken one. Reverse-verified against `/tmp/pm3bin/head31`:
+`FAIL: a directory: exit 0 (wanted 1) — started d (pm_id 0)`.
+
 ## dump.json is written atomically, and the lock is not
 
 The write rules for the state-directory files are a table in the README. Two of the bugs

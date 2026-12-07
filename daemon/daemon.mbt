@@ -416,6 +416,16 @@ fn select_apps(
 }
 
 ///|
+/// `; could not restart …` for the apps whose specification could not be resolved, or nothing.
+fn broken_targets_note(broken : Array[String]) -> String {
+  if broken.length() == 0 {
+    ""
+  } else {
+    "; could not restart " + broken.join(", ")
+  }
+}
+
+///|
 /// `: a, b` for the targets that matched nothing, and nothing at all when every one did.
 fn missing_names_note(missing : Array[String]) -> String {
   if missing.length() == 0 {
@@ -663,6 +673,25 @@ async fn dispatch(
           lifecycle_miss(request) + miss_hint(state, request),
         )
       } else {
+        // A restart of something that cannot run is a restart that fails, so the specification
+        // is resolved first and the apps that cannot start are named instead of being restarted
+        // into `errored`. Measured, a script deleted under a running app answered
+        // `restarted 1 process(es)` and left it `errored` after sixteen restarts; PM2 7.1.3
+        // measured the same (exit 0, `errored`). Same reason as `resurrect`: a partial success
+        // that reads as success is the failure this project keeps finding.
+        let runnable : Array[Managed] = []
+        let broken : Array[String] = []
+        for managed in apps {
+          match resolve_start_spec(managed.app) {
+            Ok(_) => runnable.push(managed)
+            Err(message) => broken.push("\{managed.app.name}: \{message}")
+          }
+        }
+        if runnable.length() == 0 {
+          return @pm3.Response::failure(
+            "could not restart " + broken.join(", "),
+          )
+        }
         // One lifecycle command per app at a time. Two clients restarting the same app is
         // not exotic — two operators, or a script and a person — and measured, two
         // concurrent `restart all` left the table saying `status=online` for every app
@@ -671,22 +700,22 @@ async fn dispatch(
         // were gone. PM2 7.1.3 measured the same way keeps 5/5 alive. The second command
         // waits here rather than being refused: PM2's answer to the race is a consistent
         // table, and a refusal would break a script that works there.
-        lock_apps(apps)
-        defer unlock_apps(apps)
+        lock_apps(runnable)
+        defer unlock_apps(runnable)
         if request.opts.length() > 0 {
-          for managed in apps {
+          for managed in runnable {
             ignore(apply_start_opts(managed.app, request.opts))
           }
         }
-        restart_all_managed(group, state, apps)
+        restart_all_managed(group, state, runnable)
         state.save()
-        match missing.length() {
-          0 => @pm3.Response::success("restarted \{apps.length()} process(es)")
-          _ =>
-            @pm3.Response::failure(
-              "restarted \{apps.length()} process(es)" +
-              missing_targets_note(missing),
-            )
+        let done = "restarted \{runnable.length()} process(es)"
+        if missing.length() > 0 || broken.length() > 0 {
+          @pm3.Response::failure(
+            done + missing_targets_note(missing) + broken_targets_note(broken),
+          )
+        } else {
+          @pm3.Response::success(done)
         }
       }
     }

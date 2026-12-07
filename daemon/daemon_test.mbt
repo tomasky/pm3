@@ -104,6 +104,55 @@ async test "resolve_start_spec reports a missing interpreter in PM2's words" {
 }
 
 ///|
+async test "resolve_start_spec refuses a directory and a file it cannot exec" {
+  let dir = "/tmp/pm3-resolve-refusal-test"
+  @fs.mkdir(dir, recursive=true, allow_exist=true) catch {
+    _ => ()
+  }
+  // A directory: refused whatever the interpreter, because `node <dir>` cannot work either.
+  let as_dir = @pm3.App::new("d", dir, [])
+  as_dir.interpreter = "none"
+  match @daemon.resolve_start_spec(as_dir) {
+    Ok(_) => abort("expected a directory to be rejected")
+    Err(message) => assert_eq(message, "Script is a directory: " + dir)
+  }
+  // A file exec'd directly needs the execute bit.
+  let path = dir + "/plain"
+  @fs.write_file(path, "echo hi\n", create_mode=@fs.CreateOrTruncate) catch {
+    _ => abort("cannot write " + path)
+  }
+  let user_write : Int32 = 0o644
+  @fs.chmod(path, user_write) catch {
+    _ => abort("cannot chmod " + path)
+  }
+  let plain = @pm3.App::new("p", path, [])
+  plain.interpreter = "none"
+  match @daemon.resolve_start_spec(plain) {
+    Ok(_) => abort("expected a non-executable file to be rejected")
+    Err(message) =>
+      assert_eq(
+        message, "Script is not executable: " +
+        path +
+        " (chmod +x it, or name an interpreter with --interpreter)",
+      )
+  }
+  // The control: the same file with the execute bit starts.
+  let executable : Int32 = 0o755
+  @fs.chmod(path, executable) catch {
+    _ => abort("cannot chmod " + path)
+  }
+  let runnable = @pm3.App::new("p", path, [])
+  runnable.interpreter = "none"
+  assert_true(@daemon.resolve_start_spec(runnable) is Ok(_))
+  @fs.remove(path) catch {
+    _ => ()
+  }
+  @fs.rmdir(dir) catch {
+    _ => ()
+  }
+}
+
+///|
 async test "resolve_start_spec reports a missing script in PM2's words" {
   let app = @pm3.App::new("x", "/no/such/script.js", [])
   match @daemon.resolve_start_spec(app) {

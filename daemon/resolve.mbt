@@ -343,8 +343,31 @@ pub async fn resolve_start_spec(app : @pm3.App) -> Result[Unit, String] {
   // `resurrected 20 process(es)` for nineteen that came up. Checked here, it is one message
   // and one reason. `resolve_script` also accepts a bare command name (`pm3 start node`),
   // which is the shape an app started without a path already has.
-  if resolve_script(app.script, app.cwd) is None {
-    return Err(missing_script_message(app))
+  let resolved = match resolve_script(app.script, app.cwd) {
+    None => return Err(missing_script_message(app))
+    Some(path) => path
+  }
+  // A file pm3 cannot exec never runs. Measured, `pm3 start ./noexec.sh` (mode 644) answered
+  // `started ne (pm_id 1)` and the app went to `errored` after sixteen restarts, and a
+  // *directory* answered the same way — `pm3 start ./dir` said `started d`. PM2 7.1.3 measured
+  // the same, so this is a place not to match it: the start cannot work, and the answer should
+  // not say it did. Only when the script is exec'd directly; with an interpreter the file's
+  // own mode does not matter.
+  let kind = @fs.kind(resolved) catch { _ => @fs.FileKind::Unknown }
+  if kind == @fs.FileKind::Directory {
+    // No interpreter can run a directory, so this is checked whatever the interpreter is.
+    // Measured before this check: `pm3 start ./dir` answered `started d (pm_id 0)` and the
+    // app sat `errored`, because the default interpreter for an extension-less path is `node`
+    // and node cannot run a directory either.
+    return Err("Script is a directory: \{resolved}")
+  }
+  if interpreter == "none" && kind == @fs.FileKind::Regular {
+    let executable = @fs.can_execute(resolved) catch { _ => true }
+    if !executable {
+      return Err(
+        "Script is not executable: \{resolved} (chmod +x it, or name an interpreter with --interpreter)",
+      )
+    }
   }
   if interpreter != "none" {
     let found = which(interpreter)

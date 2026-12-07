@@ -128,7 +128,7 @@ The suites, by what they hold:
 | one daemon, one start | `concurrent-start`, `start-window`, `silent-daemon`, `control-lockout`, `connection-flood` |
 | lifecycle under load | `concurrent-lifecycle`, `internal-restart-race`, `kill-under-load`, `restart-storm`, `stop-idempotent`, `stop-exit-codes`, `halt-budget` |
 | the daemon's bookkeeping | `orphan-reaping`, `doctor-orphan`, `daemonizing-app`, `resurrect-missing`, `update-partial` |
-| supervision settings | `cron-restart`, `lifecycle-options`, `memory-restart`, `memory-budget` |
+| supervision settings | `cron-restart`, `lifecycle-options`, `memory-restart`, `memory-budget`, `start-refusals` |
 | more than one target | `multi-target` |
 | configuration and policy | `config-honesty` |
 | the state directory | `state-permissions`, `state-dir-security`, `doctor-permissions`, `token-lifetime`, `dump-atomic`, `dump-forward-compat` |
@@ -1019,6 +1019,7 @@ match, and a difference found outside it is a bug.
 | a leak that a kill should not leave | no token to leak | `pm3 kill` keeps `daemon.token` (the next daemon adopts it); `pm3 update` is what invalidates it | adoption lets `doctor --fix` restart the daemon without locking every client out. Documented in Limitations: a leaked token survives `kill` **and** a reboot, so rotate it with `pm3 update` |
 | the "I started a daemon" notice | stdout — which corrupts machine output: `pm2 jlist` with no daemon does not parse as JSON | stderr | `pm3 list --json` stays JSON while a person still sees the daemon appear |
 | a partial `resurrect` | measured, one of two scripts deleted before `pm2 resurrect`: exit **0**, the app left `Process … restored`, and it ends `errored` with `pid 0` | exit 1, the app is named, and nothing claims it started | a script that does `pm2 resurrect && …` goes on as if the list were back; the exit code is the only part a script reads |
+| a start that cannot work | `pm2 start ./dir` and `pm2 start ./plain` (mode 644) both answer **exit 0** and leave the app `errored`; with a script deleted under a running app, `pm2 restart a` answers exit 0 and the app goes `errored` | refused before anything is recorded: `Script is a directory: …`, `Script is not executable: … (chmod +x it, or name an interpreter with --interpreter)`. A restart of an app whose script is gone is exit 1, names the app, and leaves the running process alone | a start for a directory or a file nothing can exec never becomes anything but `errored`, and `pm3 start` saying `started` is then the only thing that was wrong. Restarting into `errored` also throws away a working process for a script that is merely missing at that moment. `scripts/test-start-refusals.sh` holds all three |
 | targets on `describe` / `logs` / `flush` | the second name is silently dropped (`pm2 describe a b` describes `a`, exit 0) | every name is a target; a name that matches nothing is exit 1 | answering a smaller question than the one asked, silently |
 | stopping many apps | `pm2 stop all` over 10 apps that ignore `SIGINT`: **17 380ms**, one grace after another | 20 apps in 1996ms: one shared grace period, escalating together | same end state, and the difference is only how long the operator waits. `scripts/test-halt-budget.sh` holds it |
 
