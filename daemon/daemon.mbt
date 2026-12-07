@@ -1196,9 +1196,14 @@ let request_line_timeout_ms : Int32 = 5000
 ///|
 /// Read one newline-terminated request, or explain why it will not be read.
 async fn read_request_line(conn : @socket.Tcp) -> Result[String, String] {
-  let buf = StringBuilder()
-  let mut total = 0
-  while total <= max_request_bytes {
+  // Bytes, decoded once at the separator — not one chunk at a time. Measured, a request whose
+  // multi-byte character straddled the 4096-byte read boundary got **no answer at all**: the
+  // daemon decoded a truncated UTF-8 sequence, and the client waited until its own timeout while
+  // the daemon kept serving everyone else. A newline is one byte and cannot appear inside a
+  // multi-byte sequence, so searching the raw bytes for it and decoding the finished line is the
+  // shape that has no such boundary.
+  let acc : Array[Byte] = []
+  while acc.length() <= max_request_bytes {
     let chunk = match conn.read_some(max_len=4096) {
       Some(chunk) => chunk
       // A client that hangs up without a newline never named a request.
@@ -1207,18 +1212,19 @@ async fn read_request_line(conn : @socket.Tcp) -> Result[String, String] {
     if chunk.length() == 0 {
       return Err("malformed request")
     }
-    // The chunk is UTF-8 and a newline is a single byte that cannot appear
-    // inside a multi-byte sequence, so splitting the text on it is safe.
-    let text = @utf8.decode(chunk)
-    match text.find("\n") {
-      Some(index) => {
-        // The separator is not part of the line.
-        buf.write_string(text.exact_view(start=0, end=index).to_owned())
-        return Ok(buf.to_string())
+    let from = acc.length()
+    acc.push_iter(chunk.iter())
+    let mut newline = -1
+    for i in from..<acc.length() {
+      if acc[i] == b'\n' {
+        newline = i
+        break
       }
-      None => buf.write_string(text)
     }
-    total = total + chunk.length()
+    if newline >= 0 {
+      // The separator is not part of the line.
+      return Ok(@utf8.decode(Bytes::from_array(acc[0:newline])))
+    }
   }
   Err("request too large: the limit is \{max_request_bytes} bytes")
 }

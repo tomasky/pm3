@@ -837,6 +837,31 @@ The suite prints the dump's `desired` and `status` for apps that are not online 
 because "left behind because its wish was `stopped`" and "started and died" are different bugs and
 the table alone cannot tell them apart. That line is what identified both of the last two findings.
 
+## A request character on a read boundary was lost in silence
+
+The daemon read a request line in 4096-byte chunks and decoded each chunk as it arrived. Measured
+with a raw socket, a `ping` whose three-byte `€` starts at byte 4094, 4095 or 4096 of the line:
+
+| `€` starts at byte | before | now |
+| --- | --- | --- |
+| 4093 (inside one chunk) | answered `pong` | answered `pong` |
+| 4094, 4095 (straddles the boundary) | **nothing** — the client waited out its own timeout | answered `pong` |
+| 4096, 4097, 8190 | answered `pong` | answered `pong` |
+
+The daemon kept serving everyone else, so from outside there was nothing to see: one request
+vanished. No `pm3` command is likely to build such a line — it takes a request longer than 4 KiB
+with a multi-byte character at exactly the wrong offset — which is why this is a socket-level test
+rather than a CLI one.
+
+The reader now accumulates raw bytes, searches them for the newline (one byte, never inside a
+multi-byte sequence) and decodes the finished line once. The 8 MiB `max_request_bytes` bound is
+unchanged and still enforced by name: a 9 MiB request answers
+`request too large: the limit is 8388608 bytes`.
+
+`scripts/test-request-encoding.sh` drives the socket directly, at 4093/4094/4095/4096/4097/8190,
+then the oversized request, then `pm3 ping` to prove the daemon survived it. Reverse-verified
+against `a911adb`: `ConnectionResetError … FAIL: the request reader has a byte boundary`.
+
 ## A numeric option that did not parse was replaced with the default
 
 The same sweep as below, done on the *values* rather than the option names. Measured:

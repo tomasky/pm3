@@ -399,7 +399,16 @@ pub struct HaltPlan {
 /// and two batches take them in the same order — which is what keeps this from deadlocking
 /// when two clients ask for `all` at once.
 pub async fn lock_apps(apps : Array[Managed]) -> Unit {
-  for managed in apps {
+  // In `pm_id` order, never in the caller's order. `select_lifecycle_apps` keeps the argument
+  // order, so `pm3 stop a b` and `pm3 stop b a` used to take the two locks in opposite orders —
+  // the textbook way for two clients to deadlock. Measurement did not produce one (on this
+  // single-threaded scheduler a task runs its whole loop before it yields unless a lock is
+  // contended), which is why this is a construction argument rather than a fix for an observed
+  // hang: with one global order no interleaving of the two can cycle. `unlock_apps` releases in
+  // the array's order, which is fine for a mutex.
+  let ordered = apps.copy()
+  ordered.sort_by(fn(a, b) { a.app.pm_id - b.app.pm_id })
+  for managed in ordered {
     managed.lock.acquire()
   }
 }

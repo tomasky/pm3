@@ -134,6 +134,7 @@ The suites, by what they hold:
 | configuration and policy | `config-honesty` |
 | the state directory | `state-permissions`, `state-dir-security`, `doctor-permissions`, `token-lifetime`, `dump-atomic`, `dump-forward-compat` |
 | the process list | `many-apps`, `long-names` |
+| the request line | `request-encoding` |
 | logs | `logs-tail`, `cron-rotate`, `compress-atomicity`, `disk-full`, `out-file-warnings` |
 
 Two suites take their scale from the environment, and only because their subject *is* the number:
