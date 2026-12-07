@@ -7,7 +7,8 @@
 # both spawn a daemon, and the loser would keep supervising processes while
 # being invisible to `pm3 list` and unreachable by `pm3 kill`. The unit tests
 # cover the lock itself; this test covers the thing the lock is for, against
-# the real binary.
+# the real binary. Measured after the lock: **8 clients, 1 daemon**; without it the
+# same run leaves two, and the loser keeps the processes it started.
 #
 # Usage: scripts/test-concurrent-start.sh [path-to-pm3]
 

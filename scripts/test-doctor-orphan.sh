@@ -10,7 +10,9 @@
 # The processes are the part that is easy to get wrong. A `SIGKILL` to the
 # daemon does not end what it started — the kernel reparents them — so a
 # `--fix` that only signals the daemon leaves a second copy of the service
-# running next to the one the survivor owns. This test counts copies.
+# running next to the one the survivor owns. This test counts copies. Measured,
+# a run that had started two daemons ended with **three**: the start window was
+# open and a `pm3 start` spawned a second one, which is why `doctor` exists.
 #
 # Usage: scripts/test-doctor-orphan.sh [path-to-pm3]
 
