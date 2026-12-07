@@ -747,6 +747,35 @@ already spent — and six seconds later it has spent that one too
 (`errored restarts=3 unstable=2`). A limit that only `pm3 delete` could clear would
 turn an automatic restart cap into manual data loss.
 
+## A log file that is gone was dropped from the answer
+
+Measured on both sides with an app started as `--out-file …/t.log` and the file then deleted:
+`pm2 logs t --nostream` lists only the remaining `t-error.log` and says nothing; with both files
+deleted it prints the header and exits 0. pm3 did the same, so the reader asked for one app's
+logs and got a smaller set with no reason.
+
+The path is now named, on stderr, by `pm3 logs`:
+
+```
+pm3: /tmp/…/t.log is gone; the app still writes to the file it opened, and the path comes back
+when the log rotates (`pm3 reloadLogs`) and the app writes again
+```
+
+Two facts behind that wording, both measured rather than assumed:
+
+- **The exit code stays 0.** `print_error` sets the CLI's failure flag, and this is not a
+  failure: the lines that could be read are real, PM2 exits 0, and a script piping the tail keeps
+  working. A separate `print_notice` writes to stderr without touching the flag.
+- **`pm3 reloadLogs` alone is not enough**, which the first version of the message claimed.
+  Rotation happens on the next write (the sink sets `rotate_requested` and the pump acts on it),
+  so an app that writes nothing never reopens the path. Measured together with a writing app:
+  after `reloadLogs` the file is back with 4 lines and the notice is gone; with a silent app the
+  path stays missing. The message says both halves.
+
+`scripts/test-logs-tail.sh` holds it: the notice appears, it is not on stdout, the read exits 0,
+and after `reloadLogs` a writing app has its file back and no notice. Reverse-verified by
+building `a911adb` (the round before this one): `FAIL: the missing log file was not named`.
+
 ## A log stream whose daemon went away said nothing
 
 Measured on both sides, killing the daemon mid-stream: `pm2 logs` 7.1.3 printed nothing more,

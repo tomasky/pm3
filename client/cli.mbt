@@ -31,6 +31,14 @@ async fn print_error(text : String) -> Unit {
 }
 
 ///|
+/// A line on stderr that does not make the command a failure: the answer is real, and this is
+/// something the person should know about it. `pm3 logs` uses it for a log file that is gone,
+/// where PM2 prints nothing at all and exits 0.
+async fn print_notice(text : String) -> Unit {
+  @stdio.stderr.write(text + "\n")
+}
+
+///|
 /// Whether the CLI should colour its output. Kept in one place so every view
 /// agrees.
 fn colors() -> Bool {
@@ -1101,6 +1109,29 @@ async fn cmd_logs(args : Array[String]) -> Unit {
     return
   }
   let files = collect_log_files(selected, !is_all, use_out, use_err, raw)
+  // A path the record names can be gone: deleted by hand, or a rotation that failed. Measured,
+  // PM2 7.1.3 then tails what is left and says nothing (`pm2 logs t --nostream` with the out log
+  // deleted lists only `t-error.log`; with both deleted it prints the header and exits 0), so a
+  // reader sees a smaller answer than the one asked for and no reason why. The daemon keeps
+  // writing to the file it opened, which is now unlinked, so the output is not lost on disk but
+  // it is invisible until something reopens the path.
+  let gone : Array[String] = []
+  for file in files {
+    let is_daemon = match file.kind {
+      Daemon => true
+      _ => false
+    }
+    if !is_daemon && !(@fs.exists(file.path) catch { _ => false }) {
+      gone.push(file.path)
+    }
+  }
+  if gone.length() > 0 {
+    // Not `print_error`: that would make a read exit 1, where PM2 exits 0 and a script piping
+    // the tail keeps working. The lines that are there are the lines that are there.
+    print_notice(
+      "pm3: \{gone.join(", ")} is gone; the app still writes to the file it opened, and the path comes back when the log rotates (`pm3 reloadLogs`) and the app writes again",
+    )
+  }
   if lines > 0 {
     // PM2's header names the target; with several it reads like `pm2 logs a b`'s line, one
     // bracket per name, so the header says what is actually being tailed.
