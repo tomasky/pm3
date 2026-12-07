@@ -251,6 +251,9 @@ There are two things to configure, and they live in the same file format:
 | **Applications** | Which processes to run, and how | `$PM3_CONFIG`, then `./pm3.toml`, `./pm3.json`, then the global file |
 | **Log rotation** | The rotation policy, shared by every process | the global file only |
 
+Each key is defined where it is used: the rotation keys in [Log rotation](#log-rotation), the
+per-app keys in [Application config](#application-config) below.
+
 The global file is `$PM3_HOME/config.toml` (or `config.json`) — by default
 `~/.pm3/config.toml`. It is global because the daemon is: one supervisor owns
 every process on the machine, so one rotation policy applies to all of them.
@@ -716,32 +719,18 @@ three problems in its rotation strategy.
 
 ### Why the rewrite
 
-`pm2-logrotate` rotates a file by **streaming it to a dated copy and then
-truncating the original**. That design has three well-known defects:
+`pm2-logrotate` streams a log to a dated copy and then truncates the original, which loses
+whatever a worker writes in between, costs O(size), and leaves NUL-filled holes where the
+writer's offset used to be; it also matches rotated files with a substring test. `pm3` avoids
+all of it because **the daemon owns every log descriptor** — `rename` is O(1) and atomic and
+the writers are switched to a fresh file, and a rotated file is matched by its exact
+prefix/suffix, not by a substring.
 
-1. **Data loss.** Anything a worker writes between the copy finishing and the
-   truncate completing is silently discarded.
-2. **O(size) work.** A multi-gigabyte log has to be copied in full before it
-   can be truncated; the rotation worker stalls, and on a busy service the
-   window above is large.
-3. **Sparse holes.** After `truncate`, the writer's file offset is still at the
-   old position, so the next write lands far into the file and leaves a
-   NUL-filled gap.
-
-It also matches rotated files with a substring test (`file.indexOf(base) >= 0`),
-which happily matches unrelated files, and it assumes every log ends in `.log`.
-
-`pm3` avoids all of this because **the daemon owns every log descriptor**:
-
-- Rotation is `rename(live, live__<stamp>.log)` followed by opening a fresh
-  live file. That is **O(1)**, **atomic** on POSIX, loses nothing (the writer
-  immediately switches to the new descriptor), and never produces holes.
-- Rotated files are matched by an **exact prefix/suffix** test
-  (`<base>__<stamp>.log[.gz]`), so `api-out-backup.log` or a file that merely
-  contains the base name is never mistaken for a rotated log. (A file
-  deliberately named `<base>__<something>.log` does match the pattern — the
-  stamp is not required to be a date — so keep unrelated files out of the log
-  directory.)
+- Rotation is `rename(live, live__<stamp>.log)` and then a fresh live file, and the writers
+  are switched to it at once.
+- A rotated file matches `<base>__<stamp>.log[.gz]` exactly, so `api-out-backup.log` is never
+  mistaken for one. A file deliberately named `<base>__<something>.log` does match — the stamp
+  need not be a date — so keep unrelated files out of the log directory.
 - Gzip runs on a **background worker**, instead of blocking the rotation path. The encoder
   has one level — gzip's best, which is what `pm2-logrotate` uses too — so there is nothing
   to configure, and `compression_level` is refused rather than stored.
