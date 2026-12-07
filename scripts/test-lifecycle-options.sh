@@ -138,6 +138,35 @@ wait_until 10000 status_is a online || fail "a did not come back after a plain r
   fail "a plain restart dropped cron_restart"
 echo "  plain restart: still works, pattern kept"
 
+# 7. `--env` merges into what the app already has. Measured, `pm3 restart e --env A=9` answered
+#    `restarted 1 process(es)` and left the app with `A` only: `B=2` from its `start` was gone,
+#    silently. The flag says "set an environment variable", and a service that loses half its
+#    configuration restarts into a state nobody asked for.
+# The path is baked in: reading it from the app's environment would hide the bug under test,
+# because the variable that names the path is one of the ones a replace would drop.
+cat >"$work/showenv.sh" <<EOS
+#!/bin/sh
+env | grep -E '^[AB]=' | sort >"$work/seen.\$\$"
+exec sleep 300
+EOS
+chmod 755 "$work/showenv.sh"
+seen() { cat "$work"/seen.* 2>/dev/null | sort | tr '\n' ' '; }
+# A function, not `test -n "$(seen)"`: the substitution in an argument is expanded once, before
+# `wait_until` polls, so the check would look at the empty string for fifteen seconds.
+env_written() { [ -n "$(seen)" ]; }
+"$PM3" start "$work/showenv.sh" --name e --env A=1 --env B=2 >/dev/null 2>&1 ||
+  fail "could not start e"
+wait_until 15000 env_written || fail "e did not write its environment"
+grep -q '^A=1$' "$work"/seen.* || fail "the first start did not see A=1"
+rm -f "$work"/seen.*
+"$PM3" restart e --env A=9 >/dev/null 2>&1 || fail "could not restart e with --env"
+wait_until 15000 env_written || fail "e did not write its environment after the restart"
+grep -q '^A=9$' "$work"/seen.* || fail "the restart did not apply A=9: $(seen)"
+grep -q '^B=2$' "$work"/seen.* ||
+  fail "--env at restart dropped a variable the app already had: $(seen)"
+echo "  restart --env A=9: the app runs with A=9 and B=2"
+
 "$PM3" kill >/dev/null 2>&1 || true
 sleep 0.5
-echo "OK: restart applies its options, and an unknown option or target is a failure instead of a success"
+echo "OK: restart applies its options, --env merges, and an unknown option or target is a failure" \
+  "instead of a success"

@@ -78,7 +78,15 @@ fn apply_start_opts(app : @pm3.App, opts : Map[String, String]) -> String? {
         let env : Map[String, String] = @json.from_json(@json.parse(value)) catch {
           _ => Map([])
         }
-        app.env = env
+        // Merged, not replaced. `pm3 restart e --env A=9` used to answer `restarted 1 process(es)`
+        // and leave the app with `A` only — measured, `B=2` from its `start` was gone, silently,
+        // and a service that loses half its configuration restarts into a state nobody asked
+        // for. The flag is documented as "set an environment variable"; PM2's nearest thing
+        // (`pm2 restart --update-env`) merges for the same reason. A new app's map is empty, so
+        // `pm3 start` is unchanged by this.
+        for name, value in env {
+          app.env.set(name, value)
+        }
       }
       _ => ()
     }

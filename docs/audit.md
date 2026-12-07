@@ -747,6 +747,39 @@ already spent — and six seconds later it has spent that one too
 (`errored restarts=3 unstable=2`). A limit that only `pm3 delete` could clear would
 turn an automatic restart cap into manual data loss.
 
+## `--env` at restart replaced the environment instead of adding to it
+
+Measured: `pm3 start e --env A=1 --env B=2`, then `pm3 restart e --env A=9`. The restart
+answered `restarted 1 process(es)`, and the app came back with `A=9` and **no `B`** — the record's
+`env` was the one map from the command line (`apply_start_opts` did `app.env = env`), and the
+running process confirmed it (`A=9` alone in its environment).
+
+Nothing about that is in the flag's documentation ("set an environment variable") or in what PM2
+does: `pm2 restart --update-env` merges the current shell into the app's environment, and plain
+`pm2 restart` keeps the stored one. Half a configuration disappearing behind a success message is
+the shape this audit keeps finding, so `--env` now merges:
+
+```
+start:   A=1 B=2          (process environment and record)
+restart --env A=9
+after:   A=9 B=2          (measured on the process, not only on the record)
+```
+
+A new app's map starts empty, so `pm3 start` is unchanged by this.
+
+`scripts/test-lifecycle-options.sh` holds it: the app writes its `[AB]` variables to a path baked
+into its script (not read from its environment — that variable is one a replace would drop), the
+restart must leave `A=9` **and** `B=2` there. Reverse-verified against `a911adb`:
+
+```
+FAIL: --env at restart dropped a variable the app already had: A=9
+```
+
+Two of this check's own first drafts were wrong, both worth recording: the app read its output
+path from the environment (so the replace hid the failure as "it never wrote anything"), and the
+wait was written `wait_until 15000 test -n "$(seen)"`, where the substitution expands once before
+polling and the predicate is a constant. The predicate is a function now.
+
 ## A log file that is gone was dropped from the answer
 
 Measured on both sides with an app started as `--out-file …/t.log` and the file then deleted:
