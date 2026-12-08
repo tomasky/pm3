@@ -14,7 +14,9 @@
 #include <signal.h>
 #include <stdint.h>
 #include <string.h>
+#if defined(__linux__)
 #include <sys/prctl.h>
+#endif
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <sys/utsname.h>
@@ -58,10 +60,27 @@ int32_t pm3_getpid(void) {
  * Refuses on a kernel without `PR_SET_CHILD_SUBREAPER`, which answers `EINVAL`;
  * the caller reports the mode rather than pretending.
  */
+#if defined(__linux__)
 MOONBIT_FFI_EXPORT
 int32_t pm3_prctl_set_child_subreaper(void) {
   return (int32_t)prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0);
 }
+#else
+/*
+ * Not Linux: there is no `PR_SET_CHILD_SUBREAPER`, so there is nothing to ask for. The same
+ * symbol exists with the same signature and answers `ENOTSUP`, and the caller already reports
+ * the mode it got rather than pretending — measured on macOS, the build failed here instead:
+ *
+ *   daemon/stub.c:17:10: fatal error: 'sys/prctl.h' file not found
+ *
+ * which is a missing header on a platform this project says it supports, not a missing feature.
+ */
+MOONBIT_FFI_EXPORT
+int32_t pm3_prctl_set_child_subreaper(void) {
+  errno = ENOTSUP;
+  return -1;
+}
+#endif
 
 /*
  * Reap one child, by pid, without blocking. `waitpid(-1, …)` would also collect

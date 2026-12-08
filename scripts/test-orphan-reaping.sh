@@ -134,19 +134,25 @@ echo "  exit codes survived the reaper: $(for c in 42 7 3 1 99; do printf '%s ' 
 
 # 4. Under a storm, which is the case a 1s tick could lose to: 12 restarts each of five
 #    daemonizing apps is 60 workers coming and going while the reaper wakes once a second.
-#    Measured, 1006 samples at 50ms: at most **1** zombie under the daemon at any sample,
-#    and no live worker script after the kill. The reap count is the assertion worth
+#    Measured, 1006 samples at 50ms: at most **1** zombie under the daemon at any sample
+#    when the restarts went out one at a time, and at most **5** — one per app — with a round
+#    in flight together, which is the shape it runs in now. The reap count is the assertion worth
 #    keeping: a reaper that reaped nothing would have left sixty. Measured reap totals
 #    were 55 and 60 of ~60 — not always sixty, because a worker that is still a child of
 #    its live root when the group signal reaches it is never adopted, and only adopted
 #    orphans are reaped. So the bound is 40, not 60, and it is a floor rather than a
 #    count of the storm.
 before_reaps=$(grep -c 'reaped orphan pid' "$PM3_HOME/pm3.log" || true)
+# The five restarts of a round go out together rather than one after another: it is the same
+# sixty restarts, it is a *stricter* storm (five workers coming and going at once instead of one),
+# and the round trip stops dominating the suite — measured in CI, this loop was 90 of the 104
+# seconds the suite took.
 (
   for _ in $(seq 1 12); do
     for i in $(seq 1 "$apps"); do
-      timeout 30 "$PM3" restart "d$i" >/dev/null 2>&1
+      timeout 30 "$PM3" restart "d$i" >/dev/null 2>&1 &
     done
+    wait
   done
 ) &
 storm=$!
@@ -161,7 +167,11 @@ sleep 2
 after_reaps=$(grep -c 'reaped orphan pid' "$PM3_HOME/pm3.log" || true)
 reaps=$((after_reaps - before_reaps))
 echo "  60 restarts of $apps daemonizing apps: max zombies under the daemon $maxz, reaped $reaps"
-[ "$maxz" -le 3 ] ||
+# The bound is one per app in flight, not a fixed 3: the storm now sends a round's five restarts
+# together (it used to send them one at a time, and that loop was 90 of the suite's 104 seconds in
+# CI), so up to five workers can be waiting for the reaper's one-second tick at any sample.
+# Measured after the change: max 5, reaped 55 of ~60.
+[ "$maxz" -le "$apps" ] ||
   fail "$maxz zombies piled up under the daemon during the storm: the reaper is losing to the restarts"
 [ "$reaps" -ge 40 ] ||
   fail "only $reaps of ~60 workers were reaped: the rest are either leaked as zombies or were never adopted"

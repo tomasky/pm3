@@ -8,12 +8,16 @@
 # Usage: scripts/test-cron-rotate.sh [path-to-pm3]
 
 set -uo pipefail
-P=${1:-/tmp/pm3bin/pm3}
+cd "$(dirname "$0")/.." || exit 1
+
+PM3=${1:-_build/native/release/build/cmd/pm3/pm3.exe}
+
 work=$(mktemp -d)
 export PM3_HOME="$work/home"
 mkdir -p "$PM3_HOME"
-PM3=$P
-. /app/pm3/scripts/lib.sh
+
+# shellcheck source=scripts/lib.sh
+. "$(dirname "$0")/lib.sh"
 
 app="$work/writer-$$.sh"
 cat >"$app" <<'EOS'
@@ -39,28 +43,30 @@ fail() {
 
 echo "rotate_interval in $PM3_HOME"
 
-"$P" set logrotate:max_size 200M >/dev/null 2>&1 || fail "could not set max_size"
-"$P" set logrotate:rotate_interval "0 * * * * *" >/dev/null 2>&1 ||
+"$PM3" set logrotate:max_size 200M >/dev/null 2>&1 || fail "could not set max_size"
+# Every five seconds rather than once a minute: the subject here is that the *cron trigger*
+# rotates and the live log resumes, and waiting out a minute boundary cost this suite up to
+# fifty-nine seconds for that. `test-cron-restart.sh` still crosses a real minute boundary with a
+# five-field pattern, so the minute form is covered where it costs a few seconds.
+"$PM3" set logrotate:rotate_interval "*/5 * * * * *" >/dev/null 2>&1 ||
   fail "could not set rotate_interval"
-shown=$("$P" logrotate 2>/dev/null | grep -E "rotate_interval" | head -1)
+shown=$("$PM3" logrotate 2>/dev/null | grep -E "rotate_interval" | head -1)
 echo "  policy: $shown"
 case "$shown" in
-  *"0 * * * * *"*) ;;
+  *"*/5 * * * * *"*) ;;
   *) fail "rotate_interval did not survive the round trip to the config file: $shown" ;;
 esac
 
-# Start just before a minute boundary, so the next fire is a few seconds away and not
-# most of a minute.
+# No alignment needed with a five-second trigger: the next fire is at most five seconds away.
 now=$(date +%S)
-if [ "$now" -gt 50 ]; then sleep $((61 - now)); fi
-"$P" start "$app" --name r1 >/dev/null 2>&1 || fail "could not start r1"
+"$PM3" start "$app" --name r1 >/dev/null 2>&1 || fail "could not start r1"
 wait_for_status r1 online || fail "r1 did not come online"
 sleep 2
 before=$(find "$PM3_HOME/logs" -maxdepth 1 -name '*__*.log' 2>/dev/null | wc -l | tr -d ' ')
 
-echo "  waiting for the minute boundary (from ${now}s)…"
+echo "  waiting for the five-second trigger (from ${now}s)…"
 fired=0
-for _ in $(seq 1 75); do
+for _ in $(seq 1 30); do
   sleep 1
   now=$(find "$PM3_HOME/logs" -maxdepth 1 -name '*__*.log' 2>/dev/null | wc -l | tr -d ' ')
   if [ "${now:-0}" -gt "${before:-0}" ]; then
@@ -87,6 +93,6 @@ live="$PM3_HOME/logs/r1-out.log"
 st=$(status_of r1)
 [ "$st" = "online" ] || fail "r1 is '$st' after the rotation"
 
-"$P" kill >/dev/null 2>&1 || true
+"$PM3" kill >/dev/null 2>&1 || true
 wait_for_no_daemon || fail "pm3 kill left a daemon behind"
-echo "OK: '0 * * * * *' fires at the boundary, the archive has bytes, and the live log resumes"
+echo "OK: a five-second cron trigger rotates, the archive has bytes, and the live log resumes"

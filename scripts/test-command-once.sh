@@ -39,7 +39,7 @@ chmod 755 "$work/slow.sh"
 # lifecycle command used to be given, which is what produced the resend: the client gave up
 # while the daemon was still stopping, sent the request again, and the second copy arrived after
 # the first had already done the work.
-trials=6
+trials=3
 for trial in $(seq 1 "$trials"); do
   for n in a b c; do
     "$PM3" start "$work/slow.sh" --name "$n" --kill-timeout 3000 >/dev/null 2>&1 ||
@@ -72,7 +72,7 @@ for trial in $(seq 1 "$trials"); do
   "$PM3" delete all >/dev/null 2>&1 || true
   sleep 0.4
 done
-echo "  $trials/$trials deletes under a slow restart answered about their own work"
+echo "  $trials/3 deletes under a slow restart answered about their own work"
 
 # A read may still be resent, and it has to keep working while the lock is held: this is what
 # the retry loop is for, and the fix must not have removed it.

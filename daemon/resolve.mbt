@@ -297,10 +297,33 @@ fn missing_script_message(app : @pm3.App) -> String {
 }
 
 ///|
+///|
+/// `Script is a directory: …` when the app's script is one, and `None` when it is not a directory
+/// (or cannot be found, which the caller reports in its own words).
+async fn directory_problem(app : @pm3.App) -> String? {
+  match resolve_script(app.script, app.cwd) {
+    None => None
+    Some(path) =>
+      if (@fs.kind(path) catch { _ => @fs.FileKind::Unknown }) == @fs.FileKind::Directory {
+        Some("Script is a directory: " + path)
+      } else {
+        None
+      }
+  }
+}
+
 /// Fill in the interpreter of `app` the way PM2 would when it is started:
 /// a pinned interpreter is checked, an unset one is derived from the script,
 /// and a python interpreter marks the app's output unbuffered.
 pub async fn resolve_start_spec(app : @pm3.App) -> Result[Unit, String] {
+  // A directory first, before any interpreter is looked for. Measured on a host without `node`:
+  // `pm3 start ./dir` answered `Interpreter node is NOT AVAILABLE in PATH` — the default for an
+  // extension-less path — when the truth is that no interpreter could run a directory. The
+  // message must not depend on what else the machine happens to have installed.
+  match directory_problem(app) {
+    Some(problem) => return Err(problem)
+    None => ()
+  }
   let mut interpreter = app.interpreter
   if interpreter.length() == 0 {
     match resolve_script(app.script, app.cwd) {

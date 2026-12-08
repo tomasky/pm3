@@ -56,7 +56,12 @@ $SUDO mount -t tmpfs -o size=1m tmpfs "$mnt" 2>/dev/null || {
   echo "SKIP: could not mount a tmpfs at $mnt"
   exit 0
 }
-$SUDO chmod 700 "$mnt"
+# The tmpfs root is a *new* inode: the kernel makes it root-owned whatever the directory under
+# it was, so `chmod 700` alone leaves the invoking user unable to write and the daemon fails with
+# `logs/f1-out.log: Permission denied`. Measured as a non-root user on a machine with sudo; as
+# root it worked, which is why this only ever failed in CI.
+$SUDO chown "$(id -u):$(id -g)" "$mnt"
+chmod 700 "$mnt"
 mkdir -p "$PM3_HOME"
 ln -s "$mnt" "$PM3_HOME/logs" 2>/dev/null || true
 
@@ -148,7 +153,8 @@ $SUDO mount -t tmpfs -o size=1m tmpfs "$state_mnt" 2>/dev/null || {
   echo "SKIP: could not mount a second tmpfs for the state directory"
   exit 0
 }
-$SUDO chmod 700 "$state_mnt"
+$SUDO chown "$(id -u):$(id -g)" "$state_mnt"
+chmod 700 "$state_mnt"
 export PM3_HOME="$state_mnt/home"
 mkdir -p "$PM3_HOME"
 cat >"$work/idle-$$.sh" <<'EOS'

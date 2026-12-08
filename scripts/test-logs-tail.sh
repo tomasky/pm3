@@ -15,12 +15,16 @@
 # Usage: scripts/test-logs-tail.sh [path-to-pm3]
 
 set -uo pipefail
-P=${1:-/tmp/pm3bin/pm3}
+cd "$(dirname "$0")/.." || exit 1
+
+PM3=${1:-_build/native/release/build/cmd/pm3/pm3.exe}
+
 work=$(mktemp -d)
 export PM3_HOME="$work/home"
 mkdir -p "$PM3_HOME"
-PM3=$P
-. /app/pm3/scripts/lib.sh
+
+# shellcheck source=scripts/lib.sh
+. "$(dirname "$0")/lib.sh"
 
 app="$work/talker-$$.sh"
 cat >"$app" <<'EOS'
@@ -45,12 +49,12 @@ fail() {
 
 echo "pm3 logs in $PM3_HOME"
 
-"$P" start "$app" --name t1 >/dev/null 2>&1 || fail "could not start t1"
+"$PM3" start "$app" --name t1 >/dev/null 2>&1 || fail "could not start t1"
 wait_for_status t1 online || fail "t1 did not come online"
 sleep 1.5
 
 # 1. It prints what is already there.
-timeout 15 "$P" logs t1 >"$work/seen" 2>&1 &
+timeout 15 "$PM3" logs t1 >"$work/seen" 2>&1 &
 reader=$!
 sleep 3
 greps=$(grep -c "hello" "$work/seen" || true)
@@ -84,13 +88,13 @@ echo "  SIGINT → exit=$code, stopped=$stopped"
 #    the failure that makes `pm3 logs` dangerous.
 st=$(status_of t1)
 [ "$st" = "online" ] || fail "t1 is '$st' after pm3 logs was interrupted"
-"$P" doctor >/dev/null 2>&1 || fail "doctor reports a problem after pm3 logs was interrupted"
+"$PM3" doctor >/dev/null 2>&1 || fail "doctor reports a problem after pm3 logs was interrupted"
 
 # 5. The default log file names are PM2's. Measured, `pm2 logs` prints
 #    `~/.pm2/logs/<name>-out.log` and `~/.pm2/logs/<name>-error.log`, while pm3 wrote
 #    `<name>-err.log` — a script or a log shipper following PM2's name watched a file nothing
 #    wrote, and pm3 created a second, empty one without saying so.
-out_header=$("$P" logs t1 --nostream --lines 1 2>/dev/null |
+out_header=$("$PM3" logs t1 --nostream --lines 1 2>/dev/null |
   grep -E 'last [0-9]+ lines:' | sed 's/^.*logs\///; s/ last .*//')
 case "$out_header" in
   "t1-out.log
@@ -112,9 +116,9 @@ i=0
 while :; do echo tick-$i; i=$((i+1)); sleep 0.2; done
 EOS
 chmod 755 "$work/watch.sh"
-"$P" start "$work/watch.sh" --name w >/dev/null 2>&1 || fail "could not start w"
+"$PM3" start "$work/watch.sh" --name w >/dev/null 2>&1 || fail "could not start w"
 wait_until 15000 status_is w online || fail "w did not come online"
-( timeout 12 "$P" logs w >"$work/watch.out" 2>"$work/watch.err" ) &
+( timeout 12 "$PM3" logs w >"$work/watch.out" 2>"$work/watch.err" ) &
 stream=$!
 wait_until 15000 test -s "$work/watch.out" || fail "the log stream printed nothing"
 d=$(daemon_pids | head -1)
@@ -143,11 +147,11 @@ echo line-0
 exec sleep 300
 EOS
 chmod 755 "$work/gone.sh"
-"$P" start "$work/gone.sh" --name g --out-file "$work/g.log" >/dev/null 2>&1 ||
+"$PM3" start "$work/gone.sh" --name g --out-file "$work/g.log" >/dev/null 2>&1 ||
   fail "could not start g"
 wait_until 15000 test -s "$work/g.log" || fail "g wrote nothing to its log"
 rm -f "$work/g.log"
-"$P" logs g --nostream >"$work/g.out" 2>"$work/g.err"
+"$PM3" logs g --nostream >"$work/g.out" 2>"$work/g.err"
 rc=$?
 [ "$rc" -eq 0 ] || fail "a missing log file made the read exit $rc, where PM2 exits 0"
 grep -q "$work/g.log is gone" "$work/g.err" ||
@@ -158,7 +162,7 @@ echo "  a log file that is gone is named on stderr and the read still exits 0"
 
 # And the notice's advice has to be true: an app that keeps writing gets its path back after
 # `reloadLogs`, and the notice stops.
-"$P" start "$work/gone.sh" --name g2 --out-file "$work/g2.log" >/dev/null 2>&1 ||
+"$PM3" start "$work/gone.sh" --name g2 --out-file "$work/g2.log" >/dev/null 2>&1 ||
   fail "could not start g2"
 wait_until 15000 test -s "$work/g2.log" || fail "g2 wrote nothing to its log"
 cat >"$work/writer.sh" <<'EOS'
@@ -167,19 +171,19 @@ i=0
 while :; do echo line-$i; i=$((i+1)); sleep 0.3; done
 EOS
 chmod 755 "$work/writer.sh"
-"$P" delete g2 >/dev/null 2>&1
-"$P" start "$work/writer.sh" --name g2 --out-file "$work/g2.log" >/dev/null 2>&1 ||
+"$PM3" delete g2 >/dev/null 2>&1
+"$PM3" start "$work/writer.sh" --name g2 --out-file "$work/g2.log" >/dev/null 2>&1 ||
   fail "could not start the writing g2"
 wait_until 15000 test -s "$work/g2.log" || fail "the writing g2 wrote nothing"
 rm -f "$work/g2.log"
-"$P" reloadLogs >/dev/null 2>&1
+"$PM3" reloadLogs >/dev/null 2>&1
 wait_until 15000 test -f "$work/g2.log" ||
   fail "reloadLogs did not bring the path back (the notice tells the user to run it)"
-"$P" logs g2 --nostream >/dev/null 2>"$work/g3.err"
+"$PM3" logs g2 --nostream >/dev/null 2>"$work/g3.err"
 grep -q "is gone" "$work/g3.err" && fail "the notice stayed after the path came back"
 echo "  after reloadLogs a writing app has its path back and no notice"
 
-"$P" kill >/dev/null 2>&1 || true
+"$PM3" kill >/dev/null 2>&1 || true
 wait_for_no_daemon || fail "pm3 kill left a daemon behind"
 echo "OK: pm3 logs tails, follows, stops on SIGINT without touching the app, uses PM2's file names," \
   "names a daemon that went away mid-stream, and names a log file that is gone"

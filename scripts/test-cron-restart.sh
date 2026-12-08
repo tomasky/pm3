@@ -93,7 +93,14 @@ echo "  valid pattern: stored, shown by describe, argv is '$argv'"
 
 # 4-5. It fires at the minute boundary: the pid changes, the counter grows, the record stays
 # online under the same pm_id.
-deadline=$(( $(date +%s) + 80 ))
+#
+# Started a few seconds before the boundary rather than whenever the script happens to run: the
+# schedule is a *minute*, so a five-field pattern can cost up to sixty seconds of waiting, and this
+# suite used to sit there (55s in CI). Sleeping until :57 first makes the wait the few seconds that
+# the check is actually about, and it still crosses a real boundary.
+sec=$(date +%S)
+sleep $(( (57 - 10#$sec + 60) % 60 ))
+deadline=$(( $(date +%s) + 20 ))
 fired=0
 while [ "$(date +%s)" -lt "$deadline" ]; do
   pid1=$(field_of a pid)
@@ -110,7 +117,7 @@ while [ "$(date +%s)" -lt "$deadline" ]; do
   sleep 1
 done
 [ "$fired" = "1" ] ||
-  fail "the pattern never fired in 80 s (pid still $pid0, restarts $(field_of a restarts))"
+  fail "the pattern never fired in 20 s (pid still $pid0, restarts $(field_of a restarts))"
 grep -q "restarted by cron_restart" "$PM3_HOME/pm3.log" ||
   fail "the restart happened but the daemon log does not name it"
 echo "  fired: pid $pid0 -> $pid1, restarts $restarts, status $status, pm_id $pm_id1"
