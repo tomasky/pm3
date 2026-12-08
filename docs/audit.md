@@ -837,6 +837,30 @@ The suite prints the dump's `desired` and `status` for apps that are not online 
 because "left behind because its wish was `stopped`" and "started and died" are different bugs and
 the table alone cannot tell them apart. That line is what identified both of the last two findings.
 
+## A cron schedule fired once and then stopped
+
+Measured with a six-field pattern, `pm3 start c --cron-restart '*/5 * * * * *'`:
+
+| | t+10s | t+20s | t+30s |
+| --- | --- | --- | --- |
+| PM2 7.1.3 | 3 restarts | 5 | 7 |
+| pm3, before | **1** | 1 | 1 |
+| pm3, now | 3 | 5 | 7 |
+
+After a fire the loop cached `-1` — "nothing scheduled" — as the next time for that pattern. That
+is a cache *hit* (`cached == expr`), so it was never recomputed, and the only thing that cleared
+the entry was the app being `!is_online()` on a later pass — which a restart that finishes within
+the same second never is. The feature worked exactly once and then went quiet, which the existing
+suite could not see: it used a five-field pattern and fired at minute boundaries, where the app
+does happen to be offline on a later pass.
+
+The entry is now removed after a fire, so the next pass computes the next time from the current
+clock — what a schedule is. `scripts/test-cron-restart.sh` gained a seconds-level case that
+requires three restarts in twenty seconds (`restarts_at_least_three` as a polling predicate, not a
+`test "$(field_of …)" -ge 3`, which would expand once and never look again). Reverse-verified
+against `a911adb`: `FAIL: the cron schedule fired 1 time(s) and stopped — a schedule is not a
+one-shot`.
+
 ## A target that is both a name and an id went to the id
 
 An app *named* `1` and an app whose `pm_id` is 1 can both exist — pm3 allows the name, and PM2

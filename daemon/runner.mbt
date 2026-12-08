@@ -474,7 +474,14 @@ pub async fn run_cron_restart_loop(
         restart_managed(group, state, managed)
         unlock_apps(apps)
         state.save()
-        next.set(id, (expr, -1L))
+        // Forget the cached time instead of storing "nothing scheduled". Measured with a
+        // six-field `*/5 * * * * *`: the app restarted exactly **once** and then sat at
+        // `restarts=1` forever, because `-1` is a cache hit for the same pattern and the only
+        // thing that cleared it was the app being offline on a later pass — which a restart that
+        // completes within the same second never is. PM2 7.1.3 measured over 30s with the same
+        // pattern: `restarts` 3, 5, 7. Removing the entry makes the next pass compute the next
+        // fire from the current time, which is what a schedule is.
+        next.remove(id)
         daemon_log(
           "App [\{managed.app.name}:\{id}] restarted by cron_restart '\{expr}'",
         )

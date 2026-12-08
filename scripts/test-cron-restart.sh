@@ -131,6 +131,26 @@ wait_until 10000 status_is a online || fail "a did not come back after resurrect
   fail "resurrect lost cron_restart: '$(field_of a cron_restart)'"
 echo "  kill + resurrect: the pattern came back with the app"
 
+# 8. The schedule keeps firing. Measured with a six-field `*/5 * * * * *`: the app restarted
+#    exactly **once** and then sat at `restarts=1` forever — after a fire the next fire time was
+#    cached as "nothing scheduled", which is a cache hit for the same pattern, and the only thing
+#    that cleared it was the app being offline on a later pass, which a restart that finishes
+#    within the same second never is. PM2 7.1.3 measured over the same 30s: 3, 5, 7 restarts.
+"$PM3" start "$work/a.sh" --name many --cron-restart '*/2 * * * * *' >/dev/null 2>&1 ||
+  fail "could not start many"
+wait_until 20000 status_is many online || fail "many did not come online"
+restarts_at_least_three() {
+  local n
+  n=$(field_of many restarts)
+  [ -n "$n" ] && [ "$n" -ge 3 ]
+}
+wait_until 20000 restarts_at_least_three ||
+  fail "the cron schedule fired $(field_of many restarts) time(s) and stopped — a schedule is not a one-shot"
+fired=$(grep -c 'restarted by cron_restart' "$PM3_HOME/pm3.log" || true)
+[ "${fired:-0}" -ge 3 ] || fail "only $fired cron restart line(s) in the daemon log"
+echo "  a seconds-level pattern fires repeatedly: $(field_of many restarts) restarts, $fired log lines"
+
 "$PM3" kill >/dev/null 2>&1 || true
 sleep 0.5
-echo "OK: cron_restart is refused when it cannot fire, never becomes the program's argv, and restarts the app in place when it does"
+echo "OK: cron_restart is refused when it cannot fire, never becomes the program's argv, and keeps" \
+  "restarting the app in place while the pattern matches"
