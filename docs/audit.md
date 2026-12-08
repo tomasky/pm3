@@ -837,6 +837,32 @@ The suite prints the dump's `desired` and `status` for apps that are not online 
 because "left behind because its wish was `stopped`" and "started and died" are different bugs and
 the table alone cannot tell them apart. That line is what identified both of the last two findings.
 
+## `doctor` called a corrupt process list `ok`
+
+Measured with `not json` written into `dump.json`, which is the file `resurrect` restores:
+
+```
+│ dump.json │ ok │ writable, 9 B │          exit 0
+```
+
+while the daemon's own log for the same file said `does not hold a pm3 process list; ignoring it`.
+The check measured the mode and the size and never opened the file, so the one tool a user reaches
+for when something is wrong was the last place that would have said anything.
+
+`doctor` now reads and parses it (`holds_process_list`, the same `app_records_from_json` the daemon
+loads with):
+
+```
+│ dump.json │ fail │ it does not hold a pm3 process list (9 B); `resurrect` will restore nothing — remove it, or restore a backup │
+```
+
+and exits 1. Measured: healthy `exit 0`, corrupt `exit 1` with the line, `[]` (a valid empty list)
+`exit 0`, and after restoring the backup `exit 0` again.
+
+`scripts/test-dump-forward-compat.sh` holds it — the suite is about what a dump may contain, and
+"nothing that parses" is one of those things. Reverse-verified against `a911adb`: `FAIL: doctor
+exited 0 for a dump that is not a process list`.
+
 ## A cron schedule fired once and then stopped
 
 Measured with a six-field pattern, `pm3 start c --cron-restart '*/5 * * * * *'`:

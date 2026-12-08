@@ -116,7 +116,27 @@ sleep 1
 grep -q future_field "$PM3_HOME/dump.json" &&
   fail "a deleted app's unknown fields came back for a later app with the same pm_id"
 
+# And a dump that is not a process list at all is something the diagnostic says out loud.
+# Measured, doctor reported `ok  writable, 9 B` for a file containing `not json`, while the
+# daemon's own log said `does not hold a pm3 process list; ignoring it` and `resurrect` would
+# have restored nothing.
+"$PM3" save >/dev/null 2>&1 || fail "could not save a dump to corrupt"
+cp "$PM3_HOME/dump.json" "$work/dump.good"
+printf 'not json' >"$PM3_HOME/dump.json"
+# `rc=0` first: this script runs under `set -e`, so a bare `out=$(doctor)` that exits 1 would end
+# the suite at that line and the check would never run.
+rc=0
+out=$("$PM3" doctor 2>&1) || rc=$?
+[ "$rc" -eq 1 ] || fail "doctor exited $rc for a dump that is not a process list"
+echo "$out" | grep -q "does not hold a pm3 process list" ||
+  fail "doctor did not name the corrupt dump: $(echo "$out" | grep dump.json | head -1)"
+echo "  a corrupt dump.json: doctor exits 1 and names it"
+cp "$work/dump.good" "$PM3_HOME/dump.json"
+"$PM3" doctor >/dev/null 2>&1 || fail "doctor still reports a problem after the dump was restored"
+echo "  and after it is restored: doctor is clean again"
+
 "$PM3" kill >/dev/null 2>&1 || true
 wait_for_no_daemon || fail "pm3 kill left a daemon behind"
 
-echo "OK: unknown fields survive the save, known fields still update, and a delete clears the record"
+echo "OK: unknown fields survive the save, known fields still update, a delete clears the record," \
+  "and a dump that is not a process list is reported"

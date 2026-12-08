@@ -442,7 +442,10 @@ pub async fn run_checks(home : String, survivor : Int32?) -> Array[Check] {
       }
     },
   )
-  // The saved process list: readable, writable, and not empty.
+  // The saved process list: readable, writable, and *parseable* — that last one is what turns
+  // "writable" into "usable", and it is the file `resurrect` restores. Measured with `not json`
+  // written into it: doctor said `ok  writable, 9 B` while the daemon's log said `does not hold a
+  // pm3 process list; ignoring it`.
   let dump_path = @pm3.pm3_dump_path()
   let dump_size = @fs.file_size(dump_path) catch { _ => -1L }
   if dump_size < 0L {
@@ -452,13 +455,28 @@ pub async fn run_checks(home : String, survivor : Int32?) -> Array[Check] {
       detail: "not written yet; `pm3 save` creates it",
     })
   } else {
+    // Parsed, not just measured: this file is what `resurrect` restores. Measured with
+    // `not json` written into it, doctor said `ok  writable, 9 B` while the daemon's log said
+    // `does not hold a pm3 process list; ignoring it` — the diagnostic tool was the last place
+    // to look that would have said something.
+    let parses = holds_process_list(dump_path)
     match file_writable(dump_path) {
       Ok(_) =>
-        checks.push({
-          name: "dump.json",
-          state: Ok,
-          detail: "writable, \{short_size(dump_size)}",
-        })
+        if parses {
+          checks.push({
+            name: "dump.json",
+            state: Ok,
+            detail: "writable, \{short_size(dump_size)}",
+          })
+        } else {
+          checks.push({
+            name: "dump.json",
+            state: Fail,
+            detail: clamp_detail(
+              "it does not hold a pm3 process list (\{short_size(dump_size)}); `resurrect` will restore nothing — remove it, or restore a backup",
+            ),
+          })
+        }
       Err(message) =>
         checks.push({
           name: "dump.json",
@@ -566,4 +584,16 @@ pub async fn run_checks(home : String, survivor : Int32?) -> Array[Check] {
     },
   )
   checks
+}
+
+///|
+/// Whether `path` reads as a pm3 process list.
+///
+/// The check that turns "writable" into "usable". `dump.json` is what `resurrect` restores, so a
+/// diagnostic that only measures its size is measuring the wrong thing — measured with `not json`
+/// written into it, doctor said `ok  writable, 9 B` while the daemon's own log said `does not hold
+/// a pm3 process list; ignoring it`.
+async fn holds_process_list(path : String) -> Bool {
+  let text = @fs.read_file(path).text() catch { _ => return false }
+  @pm3.app_records_from_json(@json.parse(text) catch { _ => return false }) is Some(_)
 }
