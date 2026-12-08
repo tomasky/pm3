@@ -595,5 +595,6 @@ pub async fn run_checks(home : String, survivor : Int32?) -> Array[Check] {
 /// a pm3 process list; ignoring it`.
 async fn holds_process_list(path : String) -> Bool {
   let text = @fs.read_file(path).text() catch { _ => return false }
-  @pm3.app_records_from_json(@json.parse(text) catch { _ => return false }) is Some(_)
+  @pm3.app_records_from_json(@json.parse(text) catch { _ => return false })
+  is Some(_)
 }
