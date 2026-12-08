@@ -127,6 +127,26 @@ out=$("$PM3" logs a --nostream --lines 3 2>&1) || fail "logs a failed"
 echo "$out" | grep -q 'hello-from-a' || fail "logs a does not show a's lines"
 echo "  controls: describe a, flush a, logs a all work"
 
+# A name that is also a number. Measured, an app *named* `1` and an app with `pm_id` 1 both exist,
+# `pm2 stop 1` stops the one named `1`, and pm3 stopped the id — a different app than the one
+# asked for, with `stopped 1 process(es)` as the answer. A name is what someone typed; an id is
+# positional and changes as the list is edited.
+"$PM3" delete all >/dev/null 2>&1 || true
+printf '#!/bin/sh\nexec sleep 300\n' >"$work/t.sh"
+chmod 755 "$work/t.sh"
+"$PM3" start "$work/t.sh" --name 1 >/dev/null 2>&1 || fail "could not start an app named 1"
+"$PM3" start "$work/t.sh" --name other >/dev/null 2>&1 || fail "could not start other"
+wait_until 15000 status_is other online || fail "other did not come online"
+wait_until 15000 status_is 1 online || fail "the app named 1 did not come online"
+out=$("$PM3" describe 1 2>&1)
+echo "$out" | grep -q "name 1" ||
+  fail "describe 1 described the wrong app: $(echo "$out" | head -1 | cut -c1-60)"
+"$PM3" stop 1 >/dev/null 2>&1 || fail "stop 1 failed"
+wait_until 15000 status_is 1 stopped || fail "the app named 1 is not stopped"
+status_is other online || fail "stop 1 stopped the app whose pm_id is 1 instead of the one named 1"
+echo "  a name that is also a number: the name wins, for describe and stop"
+
 "$PM3" kill >/dev/null 2>&1 || true
 sleep 0.5
-echo "OK: describe, logs and flush take every name they are given and name the ones that match nothing"
+echo "OK: describe, logs and flush take every name they are given, name the ones that match nothing," \
+  "and a name that looks like an id is the name"

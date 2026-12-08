@@ -837,6 +837,27 @@ The suite prints the dump's `desired` and `status` for apps that are not online 
 because "left behind because its wish was `stopped`" and "started and died" are different bugs and
 the table alone cannot tell them apart. That line is what identified both of the last two findings.
 
+## A target that is both a name and an id went to the id
+
+An app *named* `1` and an app whose `pm_id` is 1 can both exist — pm3 allows the name, and PM2
+does too. Measured with both running:
+
+| | `stop 1` | `describe 1` |
+| --- | --- | --- |
+| PM2 7.1.3 | stops the app named `1`, leaves the other online | describes the app named `1` |
+| pm3, before | stopped the app with `pm_id` 1 — a different app — and answered `stopped 1 process(es)` | `Describing process with id 1 - name other` |
+
+The id was tried first in both `lifecycle_targets` and `app_target`. A name is what someone typed
+and it is stable; an id is positional and moves as the list is edited. The order is now name, then
+id, then namespace (for lifecycle commands only — `describe` and `flush` take processes).
+
+Measured after the change: `pm3 stop 1` stops `1` and leaves `other` online, `pm3 describe 1` says
+`id 0 - name 1`, and an id still resolves when no app has that name (`pm3 restart a 0` from the
+lifecycle suite still restarts one process, not two).
+
+`scripts/test-multi-target.sh` gained the case. Reverse-verified against `a911adb`:
+`FAIL: describe 1 described the wrong app: pm3: no such process: 1`.
+
 ## A process list that could not be written said nothing
 
 `write_file_atomic` swallowed its own failure, and `DaemonState::save` ignored the result. Measured

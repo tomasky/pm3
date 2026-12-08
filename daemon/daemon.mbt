@@ -488,9 +488,15 @@ fn missing_names_note(missing : Array[String]) -> String {
 /// The app a `describe`/`flush` target names: a pm_id or a name. Unlike a lifecycle target there
 /// is no namespace case — PM2's `describe` and `flush` take processes.
 fn app_target(state : DaemonState, name : String) -> Managed? {
-  match @pm3.parse_non_negative_int(name) {
-    Some(id) => state.get(id)
-    None => state.find_by_name(name)
+  // A name first, for the reason `lifecycle_targets` gives: an app *named* `1` is what
+  // `pm2 describe 1` describes, not the app whose `pm_id` happens to be 1.
+  match state.find_by_name(name) {
+    Some(managed) => Some(managed)
+    None =>
+      match @pm3.parse_non_negative_int(name) {
+        Some(id) => state.get(id)
+        None => None
+      }
   }
 }
 
@@ -541,6 +547,14 @@ fn select_lifecycle_apps(
 /// and exits 1 — the command is not all-or-nothing, and the exit code is the part a script
 /// reads.
 fn lifecycle_targets(state : DaemonState, name : String) -> Array[Managed] {
+  // A name before an id. Measured: an app *named* `1` and an app with `pm_id` 1 both exist, and
+  // `pm2 stop 1` 7.1.3 stops the one named `1` (pm_id 0) and leaves the other online. pm3 stopped
+  // the id — a different app than the one asked for, with `stopped 1 process(es)` as the answer.
+  // An id is positional (it changes as the list is edited); a name is what someone typed.
+  match state.find_by_name(name) {
+    Some(managed) => return [managed]
+    None => ()
+  }
   match @pm3.parse_non_negative_int(name) {
     Some(id) =>
       match state.get(id) {
@@ -549,18 +563,14 @@ fn lifecycle_targets(state : DaemonState, name : String) -> Array[Managed] {
       }
     None => ()
   }
-  match state.find_by_name(name) {
-    Some(managed) => [managed]
-    None => {
-      let out : Array[Managed] = []
-      for managed in state.ordered() {
-        if managed.app.app_namespace == name {
-          out.push(managed)
-        }
-      }
-      out
+  // Neither a name nor an id: a namespace takes every app in it.
+  let out : Array[Managed] = []
+  for managed in state.ordered() {
+    if managed.app.app_namespace == name {
+      out.push(managed)
     }
   }
+  out
 }
 
 ///|

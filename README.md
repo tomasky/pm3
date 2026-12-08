@@ -455,7 +455,7 @@ in the list, the way `pm2 start all` does.
 | `pm3 start [--config <file>]` | Start every app a config file declares |
 | `pm3 list` (aliases `ls`, `ps`, `status`) | Table of managed processes with PM2's columns, plus running/total counts and total CPU and memory |
 | `pm3 describe <name\|id>…` (aliases `desc`, `info`, `show`) | Full configuration and runtime state for every name given; a name that matches nothing is exit 1 and is named |
-| `pm3 stop [name\|id\|namespace\|all]` | Stop one process, a whole namespace, or all when `all` (or no name) is given |
+| `pm3 stop [name\|id\|namespace\|all]` | Stop one process, a whole namespace, or all when `all` (or no name) is given. A target that could be both a name and an id is the **name**, as in PM2: with an app named `1` and an app whose `pm_id` is 1, `pm3 stop 1` stops the one named `1` |
 | `pm3 restart [targets…] [options]` | Restart one or more processes, a namespace, or all (resets the restart counter). Accepts `start`'s settings — `pm3 restart a --cron-restart '0 3 * * *'` changes the pattern, measured the way `pm2 restart` does — and refuses an option or a target it does not know instead of reporting success (both exit 1) |
 | `pm3 delete [name\|id\|namespace\|all]` (alias `del`) | Stop and remove processes; a namespace name removes all of its apps |
 | `pm3 logs [name\|id\|namespace]… [--lines N] [--nostream] [--timestamp [fmt]] [--out] [--err] [--raw]` | Tail one or more logs together, then stream new lines (PM2's behaviour); `--nostream` keeps the tail alone, and a name that matches nothing is exit 1 |
